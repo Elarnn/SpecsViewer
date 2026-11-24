@@ -54,7 +54,7 @@ void sensors_update_graphs(const struct AppState *S) {
   if (cpu_temp > 110.0f) cpu_temp = 110.0f;
   rt_graph_update_slow(&cpu_temp_graph, cpu_temp, RT_GRAPH_UPDATE_INTERVAL);
 
-  float gpu_load = (float)S->snap.gpu_rt.vram_load;
+  float gpu_load = (float)S->snap.gpu_rt.core_load;
   rt_graph_clamp_0_100(&gpu_load);
   rt_graph_update_slow(&gpu_graph, gpu_load, RT_GRAPH_UPDATE_INTERVAL);
 
@@ -156,7 +156,10 @@ void ui_page_sensors(struct nk_context *ctx, struct AppState *S) {
     }
 
     // ------------------------------------------------------------------ GPU --
-    const int gpu_sensors = S->snap.data.gpu.is_nvidia;
+    const GpuRuntime *grt = &S->snap.gpu_rt;
+    const int gpu_sensors = S->snap.data.devices.gpu_count > 0 &&
+                            (S->snap.data.gpu.source != GPU_SRC_BASIC ||
+                             S->snap.data.gpu.has_luid);
     nk_layout_row_dynamic(ctx, gpu_sensors ? GPU_GROUP_HEIGHT : GPU_BASIC_GROUP_HEIGHT, 1);
     if (nk_group_begin(ctx, "Graphics card",
                        NK_WINDOW_NO_SCROLLBAR | NK_WINDOW_TITLE)) {
@@ -166,7 +169,7 @@ void ui_page_sensors(struct nk_context *ctx, struct AppState *S) {
         nk_layout_row_dynamic(ctx, 26, 1);
         nk_label(ctx,
                  S->snap.data.devices.gpu_count > 0
-                     ? "Sensor data is available only for NVIDIA GPUs"
+                     ? "Sensor data is not available for this adapter"
                      : "No graphics adapter detected",
                  NK_TEXT_CENTERED);
         nk_group_end(ctx);
@@ -175,7 +178,7 @@ void ui_page_sensors(struct nk_context *ctx, struct AppState *S) {
       ui_space(ctx);
 
       // --- Core load graph ---
-      float gpu_load = (float)S->snap.gpu_rt.vram_load;
+      float gpu_load = (float)grt->core_load;
       rt_graph_clamp_0_100(&gpu_load);
 
       nk_layout_row_template_begin(ctx, 140);
@@ -185,7 +188,10 @@ void ui_page_sensors(struct nk_context *ctx, struct AppState *S) {
       nk_layout_row_template_end(ctx);
 
       nk_label(ctx, "Core load:", NK_TEXT_RIGHT);
-      snprintf(buf, sizeof(buf), "%.1f %%", gpu_load);
+      if (grt->avail & GPU_RT_LOAD)
+        snprintf(buf, sizeof(buf), "%.1f %%", gpu_load);
+      else
+        snprintf(buf, sizeof(buf), "N/A");
       nk_label(ctx, buf, NK_TEXT_CENTERED);
       ui_draw_rt_graph(ctx, &gpu_graph, 0.0f, 100.0f, "%",
                        rt_graph_segment_color);
@@ -205,7 +211,10 @@ void ui_page_sensors(struct nk_context *ctx, struct AppState *S) {
       nk_layout_row_template_end(ctx);
 
       nk_label(ctx, "Core temp:", NK_TEXT_RIGHT);
-      snprintf(buf, sizeof(buf), "%d °C", S->snap.gpu_rt.clock_temp);
+      if (grt->avail & GPU_RT_TEMP)
+        snprintf(buf, sizeof(buf), "%d °C", grt->clock_temp);
+      else
+        snprintf(buf, sizeof(buf), "N/A");
       nk_label(ctx, buf, NK_TEXT_CENTERED);
       ui_draw_rt_graph(ctx, &gpu_temp_graph, 20.0f, 110.0f, "",
                        rt_graph_color_temp);
@@ -221,11 +230,17 @@ void ui_page_sensors(struct nk_context *ctx, struct AppState *S) {
       nk_layout_row_template_end(ctx);
 
       nk_label(ctx, "Core freq:", NK_TEXT_RIGHT);
-      snprintf(buf, sizeof(buf), "%d MHz", S->snap.gpu_rt.curr_core_freq);
+      if (grt->avail & GPU_RT_CORE_FREQ)
+        snprintf(buf, sizeof(buf), "%d MHz", grt->curr_core_freq);
+      else
+        snprintf(buf, sizeof(buf), "N/A");
       nk_label(ctx, buf, NK_TEXT_CENTERED);
 
       nk_label(ctx, "Memory freq:", NK_TEXT_RIGHT);
-      snprintf(buf, sizeof(buf), "%d MHz", S->snap.gpu_rt.curr_mem_freq);
+      if (grt->avail & GPU_RT_MEM_FREQ)
+        snprintf(buf, sizeof(buf), "%d MHz", grt->curr_mem_freq);
+      else
+        snprintf(buf, sizeof(buf), "N/A");
       nk_label(ctx, buf, NK_TEXT_CENTERED);
 
       nk_group_end(ctx);

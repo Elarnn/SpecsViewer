@@ -93,7 +93,7 @@ void ui_window_device_select(struct nk_context *ctx, struct AppState *S, int ww,
 
   for (int i = 0; i < n; i++) {
     const char *name = is_cpu ? d->cpus[i].model : d->gpus[i].name;
-    const char *note = (!is_cpu && !d->gpus[i].is_nvidia) ? "   (basic info)" : "";
+    const char *note = (!is_cpu && d->gpus[i].source == GPU_SRC_BASIC) ? "   (basic info)" : "";
     snprintf(labels[i], sizeof(labels[i]), "#%d   %s%s", i + 1,
              name[0] ? name : "Unknown", note);
     items[i].label = labels[i];

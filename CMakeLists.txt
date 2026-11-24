@@ -38,6 +38,17 @@ file(GLOB_RECURSE SRC_APP CONFIGURE_DEPENDS
     "${CMAKE_SOURCE_DIR}/libs/GLAD/src/*.c"
 )
 
+# AMD ADLX C helper (loads amdadlx64.dll from the driver at runtime)
+set(SRC_ADLX
+    "${CMAKE_SOURCE_DIR}/libs/ADLX/C/ADLXHelper.c"
+    "${CMAKE_SOURCE_DIR}/libs/ADLX/WinAPIs.c"
+)
+# SDK headers define many static IID helpers that every TU does not use
+set_source_files_properties(${SRC_ADLX}
+    "${CMAKE_SOURCE_DIR}/src/core/components/gpu/amd/gpu_amd.c"
+    PROPERTIES COMPILE_OPTIONS "-Wno-unused-function")
+list(APPEND SRC_APP ${SRC_ADLX})
+
 add_executable(specsviewer
     ${SRC_APP}
     ${CMAKE_BINARY_DIR}/app_icon.rc
@@ -67,6 +78,7 @@ target_include_directories(specsviewer PRIVATE
     ${CMAKE_SOURCE_DIR}/libs/Nuklear
     ${CMAKE_SOURCE_DIR}/libs/NVAPI
     ${CMAKE_SOURCE_DIR}/libs/WinRing0
+    ${CMAKE_SOURCE_DIR}/libs
     ${CMAKE_SOURCE_DIR}/src
     ${CMAKE_SOURCE_DIR}/src/config
     ${CMAKE_BINARY_DIR}/generated
@@ -102,6 +114,8 @@ target_link_libraries(specsviewer PRIVATE
     bcrypt
     powrprof
     pdh
+    dxgi
+    uuid
     wevtapi
     winhttp
     windowscodecs

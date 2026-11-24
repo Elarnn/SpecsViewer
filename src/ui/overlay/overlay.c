@@ -191,8 +191,10 @@ void overlay_frame(OverlayState *o, const Snapshot *snap, struct GLFWwindow *mai
     while (PeekMessageA(&msg, o->hwnd, 0, 0, PM_REMOVE))
         DispatchMessageA(&msg);
 
-    /* only NVAPI-backed adapters provide runtime load / temperature */
-    int has_gpu = snap->data.gpu.is_nvidia && snap->data.gpu.name[0] != '\0';
+    /* a GPU row once any vendor / generic sensor reports load or temperature */
+    int has_gpu = snap->data.gpu.name[0] != '\0' &&
+                  (snap->data.gpu.source != GPU_SRC_BASIC || snap->data.gpu.has_luid);
+    const int gpu_temp_ok = (snap->gpu_rt.avail & GPU_RT_TEMP) != 0;
     int n_rows  = 2 + (has_gpu ? 1 : 0);
     int n_graphs = n_rows;
 
@@ -201,7 +203,7 @@ void overlay_frame(OverlayState *o, const Snapshot *snap, struct GLFWwindow *mai
         ram_pct = (double)snap->ram_rt.used_mb * 100.0 / snap->data.ram.total_mb;
 
     graph_push(&o->g_cpu_load, (float)snap->cpu_rt.load);
-    if (has_gpu) graph_push(&o->g_gpu_load, (float)snap->gpu_rt.vram_load);
+    if (has_gpu) graph_push(&o->g_gpu_load, (float)snap->gpu_rt.core_load);
     graph_push(&o->g_ram, (float)ram_pct);
 
     int need_h = total_h(n_rows, o->advanced, n_graphs);
@@ -241,10 +243,12 @@ void overlay_frame(OverlayState *o, const Snapshot *snap, struct GLFWwindow *mai
 
     if (has_gpu) {
         wdraw(o->hdc_mem, RX0, RY(row), L"GPU", gray);
-        swprintf(buf, 64, L"%.1f%%", snap->gpu_rt.vram_load);
-        wdraw(o->hdc_mem, RX1, RY(row), buf, cr_load(snap->gpu_rt.vram_load));
-        swprintf(buf, 64, L"%d°C", snap->gpu_rt.clock_temp);
-        wdraw(o->hdc_mem, RX2, RY(row), buf, cr_temp(snap->gpu_rt.clock_temp));
+        swprintf(buf, 64, L"%.1f%%", snap->gpu_rt.core_load);
+        wdraw(o->hdc_mem, RX1, RY(row), buf, cr_load(snap->gpu_rt.core_load));
+        if (gpu_temp_ok) {
+            swprintf(buf, 64, L"%d°C", snap->gpu_rt.clock_temp);
+            wdraw(o->hdc_mem, RX2, RY(row), buf, cr_temp(snap->gpu_rt.clock_temp));
+        }
         row++;
     }
 
@@ -289,9 +293,9 @@ void overlay_frame(OverlayState *o, const Snapshot *snap, struct GLFWwindow *mai
         if (has_gpu) {
             wdraw(o->hdc_mem, GLX, GY(gr) + sty, L"GPU", gray);
             draw_graph(o, GGX, GY(gr), GR_W, GR_H,
-                       &o->g_gpu_load, cr_load(snap->gpu_rt.vram_load));
-            swprintf(buf, 64, L"%.0f%%", snap->gpu_rt.vram_load);
-            wdraw(o->hdc_mem, GVX, GY(gr) + sty, buf, cr_load(snap->gpu_rt.vram_load));
+                       &o->g_gpu_load, cr_load(snap->gpu_rt.core_load));
+            swprintf(buf, 64, L"%.0f%%", snap->gpu_rt.core_load);
+            wdraw(o->hdc_mem, GVX, GY(gr) + sty, buf, cr_load(snap->gpu_rt.core_load));
             gr++;
         }
 

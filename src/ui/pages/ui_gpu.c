@@ -43,12 +43,36 @@ static const char *lookup_vendor(unsigned int id) {
   }
 }
 
+/* "used MB / total MB" — integrated GPUs allocate from shared system memory */
+static void fmt_gpu_memory(char *buf, size_t n, const GpuInfo *g, const GpuRuntime *rt) {
+  const unsigned total = (g->is_integrated && g->shared_mem_mb) ? g->shared_mem_mb
+                                                                : g->vram_total;
+  if (rt->avail & GPU_RT_VRAM)
+    snprintf(buf, n, "%u MB / %u MB", rt->vram_used, total);
+  else if (total)
+    snprintf(buf, n, "- / %u MB", total);
+  else
+    snprintf(buf, n, "-");
+}
+
+/* sensor value or "N/A" when the bit is missing from rt->avail */
+static const char *fmt_sensor(char *buf, size_t n, const GpuRuntime *rt,
+                              unsigned bit, const char *fmt, double v) {
+  if (rt->avail & bit)
+    snprintf(buf, n, fmt, v);
+  else
+    snprintf(buf, n, "N/A");
+  return buf;
+}
+
 void ui_page_gpu(struct nk_context *ctx, struct AppState *S) {
   char buf[128];
   struct nk_color vc = theme_get_value_color((AppTheme)S->active_theme);
   const GpuInfo    *g  = &S->snap.data.gpu;
+  const GpuRuntime *rt = &S->snap.gpu_rt;
   const DeviceList *dl = &S->snap.data.devices;
   const int multi_gpu  = dl->gpu_count > 1;
+  const char *mem_label = g->is_integrated ? "Shared used / total:" : "Memory used / total:";
 
   if (dl->gpu_count == 0) {
     nk_layout_row_dynamic(ctx, 24, 1);
@@ -105,8 +129,8 @@ void ui_page_gpu(struct nk_context *ctx, struct AppState *S) {
     }
     nk_label_val(ctx, buf, NK_TEXT_LEFT, vc);
 
-    if (!g->is_nvidia) {
-      /* ── Basic PnP information (non-NVIDIA adapter) ──────────────────── */
+    if (g->source == GPU_SRC_BASIC) {
+      /* ── Basic PnP information (no vendor library for this adapter) ─── */
       nk_label(ctx, "Vendor:", NK_TEXT_RIGHT);
       {
         const char *vn = lookup_vendor(g->ven);
@@ -125,30 +149,42 @@ void ui_page_gpu(struct nk_context *ctx, struct AppState *S) {
       nk_label(ctx, "Driver date:", NK_TEXT_RIGHT);
       nk_label_val(ctx, g->drv_date[0] ? g->drv_date : "-", NK_TEXT_LEFT, vc);
 
+      nk_layout_row_template_begin(ctx, 26);
+      nk_layout_row_template_push_static(ctx, 140);
+      nk_layout_row_template_push_dynamic(ctx);
+      nk_layout_row_template_end(ctx);
+      nk_label(ctx, mem_label, NK_TEXT_RIGHT);
+      fmt_gpu_memory(buf, sizeof(buf), g, rt);
+      nk_label_val(ctx, buf, NK_TEXT_CENTERED, vc);
+
       nk_layout_row_dynamic(ctx, 10, 1);
       nk_spacer(ctx);
 
       nk_layout_row_dynamic(ctx, 44, 1);
       nk_label_wrap(ctx,
-                    "Detailed specifications and sensors are available only for "
-                    "NVIDIA GPUs. Basic PnP information is shown for this adapter.");
+                    "Detailed specifications come from the NVIDIA, AMD and Intel "
+                    "driver libraries; none of them supports this adapter.");
 
       nk_group_end(ctx);
     } else {
-      /* ── Full information (NVAPI) ────────────────────────────────────── */
+      /* ── Full information (NVAPI / ADLX / IGCL) ──────────────────────── */
       nk_layout_row_template_begin(ctx, 26);
       nk_layout_row_template_push_static(ctx, 140);
       nk_layout_row_template_push_dynamic(ctx);
       nk_layout_row_template_end(ctx);
 
       nk_label(ctx, "Core clock:", NK_TEXT_RIGHT);
-      snprintf(buf, sizeof(buf), "Base %d MHz / Boost %d MHz",
-               g->clock_base_mhz, g->clock_boost_mhz);
+      if (g->clock_base_mhz && g->clock_boost_mhz)
+        snprintf(buf, sizeof(buf), "Base %u MHz / Boost %u MHz",
+                 g->clock_base_mhz, g->clock_boost_mhz);
+      else if (g->clock_boost_mhz)
+        snprintf(buf, sizeof(buf), "Max %u MHz", g->clock_boost_mhz);
+      else
+        snprintf(buf, sizeof(buf), "-");
       nk_label_val(ctx, buf, NK_TEXT_CENTERED, vc);
 
-      nk_label(ctx, "Memory used / total:", NK_TEXT_RIGHT);
-      snprintf(buf, sizeof(buf), "%u MB / %u MB", S->snap.gpu_rt.vram_used,
-               g->vram_total);
+      nk_label(ctx, mem_label, NK_TEXT_RIGHT);
+      fmt_gpu_memory(buf, sizeof(buf), g, rt);
       nk_label_val(ctx, buf, NK_TEXT_CENTERED, vc);
 
       nk_layout_row_template_begin(ctx, 26);
@@ -161,9 +197,12 @@ void ui_page_gpu(struct nk_context *ctx, struct AppState *S) {
       nk_layout_row_template_end(ctx);
 
       nk_label(ctx, "Memory type:", NK_TEXT_RIGHT);
-      nk_label_val(ctx, g->vram_type, NK_TEXT_LEFT, vc);
+      nk_label_val(ctx, g->vram_type[0] ? g->vram_type : "-", NK_TEXT_LEFT, vc);
       nk_label(ctx, "Memory freq:", NK_TEXT_RIGHT);
-      snprintf(buf, sizeof(buf), "%u MHz", g->mem_mhz);
+      if (g->mem_mhz)
+        snprintf(buf, sizeof(buf), "%u MHz", g->mem_mhz);
+      else
+        snprintf(buf, sizeof(buf), "-");
       nk_label_val(ctx, buf, NK_TEXT_LEFT, vc);
       nk_label(ctx, "Memory bandwidth: ", NK_TEXT_RIGHT);
       if (g->vram_bus_bits && g->mem_mhz)
@@ -180,7 +219,10 @@ void ui_page_gpu(struct nk_context *ctx, struct AppState *S) {
         snprintf(buf, sizeof(buf), "-");
       nk_label_val(ctx, buf, NK_TEXT_LEFT, vc);
       nk_label(ctx, "PCIe width:", NK_TEXT_RIGHT);
-      snprintf(buf, sizeof(buf), "%uX", g->pci_lanes);
+      if (g->pci_lanes)
+        snprintf(buf, sizeof(buf), "%uX", g->pci_lanes);
+      else
+        snprintf(buf, sizeof(buf), "%s", g->is_integrated ? "Integrated" : "-");
       nk_label_val(ctx, buf, NK_TEXT_LEFT, vc);
       nk_spacing(ctx, 1);
       nk_spacing(ctx, 1);
@@ -199,7 +241,8 @@ void ui_page_gpu(struct nk_context *ctx, struct AppState *S) {
       nk_label(ctx, "Process node:", NK_TEXT_RIGHT);
       nk_label_val(ctx, g->process_node[0] ? g->process_node : "-", NK_TEXT_LEFT, vc);
 
-      {
+      /* feature flags are derived from NVIDIA product names only */
+      if (g->is_nvidia) {
         static const char *feat_names[5] = {
           "CUDA", "Vulkan", "DirectX 12", "Ray Tracing", "DLSS"
         };
@@ -248,7 +291,7 @@ void ui_page_gpu(struct nk_context *ctx, struct AppState *S) {
   nk_layout_row_dynamic(ctx, usage_h, 1);
 
   if (nk_group_begin(ctx, "GPU sensors", NK_WINDOW_BORDER | NK_WINDOW_TITLE)) {
-    if (!g->is_nvidia) {
+    if (g->source == GPU_SRC_BASIC && !g->has_luid) {
       nk_layout_row_dynamic(ctx, 26, 1);
       nk_label(ctx, "Sensor data is not available for this adapter",
                NK_TEXT_CENTERED);
@@ -262,20 +305,25 @@ void ui_page_gpu(struct nk_context *ctx, struct AppState *S) {
       nk_layout_row_template_end(ctx);
 
       nk_label(ctx, "Core temp:", NK_TEXT_RIGHT);
-      snprintf(buf, sizeof(buf), "%d °C", S->snap.gpu_rt.clock_temp);
-      nk_label(ctx, buf, NK_TEXT_CENTERED);
+      nk_label(ctx, fmt_sensor(buf, sizeof(buf), rt, GPU_RT_TEMP, "%.0f °C", rt->clock_temp),
+               NK_TEXT_CENTERED);
 
       nk_label(ctx, "Core freq:", NK_TEXT_RIGHT);
-      snprintf(buf, sizeof(buf), "%d MHz", S->snap.gpu_rt.curr_core_freq);
-      nk_label(ctx, buf, NK_TEXT_CENTERED);
+      nk_label(ctx, fmt_sensor(buf, sizeof(buf), rt, GPU_RT_CORE_FREQ, "%.0f MHz", rt->curr_core_freq),
+               NK_TEXT_CENTERED);
 
       nk_label(ctx, "Memory freq:", NK_TEXT_RIGHT);
-      snprintf(buf, sizeof(buf), "%d MHz", S->snap.gpu_rt.curr_mem_freq);
-      nk_label(ctx, buf, NK_TEXT_CENTERED);
+      nk_label(ctx, fmt_sensor(buf, sizeof(buf), rt, GPU_RT_MEM_FREQ, "%.0f MHz", rt->curr_mem_freq),
+               NK_TEXT_CENTERED);
 
-      if (S->snap.gpu_rt.mem_temp != 0) {
+      /* memory temperature where reported, else board power */
+      if (rt->avail & GPU_RT_MEM_TEMP) {
         nk_label(ctx, "Memory temp:", NK_TEXT_RIGHT);
-        snprintf(buf, sizeof(buf), "%d °C", S->snap.gpu_rt.mem_temp);
+        snprintf(buf, sizeof(buf), "%d °C", rt->mem_temp);
+        nk_label(ctx, buf, NK_TEXT_CENTERED);
+      } else if (rt->avail & GPU_RT_POWER) {
+        nk_label(ctx, "Power:", NK_TEXT_RIGHT);
+        snprintf(buf, sizeof(buf), "%.1f W", rt->power_w);
         nk_label(ctx, buf, NK_TEXT_CENTERED);
       } else {
         nk_spacer(ctx);
@@ -289,11 +337,11 @@ void ui_page_gpu(struct nk_context *ctx, struct AppState *S) {
       nk_layout_row_template_end(ctx);
 
       nk_label(ctx, "Core load:", NK_TEXT_RIGHT);
-      snprintf(buf, sizeof(buf), "%.1f %%", S->snap.gpu_rt.vram_load);
-      nk_label(ctx, buf, NK_TEXT_CENTERED);
+      nk_label(ctx, fmt_sensor(buf, sizeof(buf), rt, GPU_RT_LOAD, "%.1f %%", rt->core_load),
+               NK_TEXT_CENTERED);
 
-      nk_size used_percent = S->snap.gpu_rt.vram_load;
-      nk_progress(ctx, &used_percent, 100, nk_false);
+      nk_size load_percent = (rt->avail & GPU_RT_LOAD) ? (nk_size)(rt->core_load + 0.5) : 0;
+      nk_progress(ctx, &load_percent, 100, nk_false);
       nk_group_end(ctx);
     }
   }

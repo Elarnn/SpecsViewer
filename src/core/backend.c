@@ -161,8 +161,12 @@ void backend_stop(Backend *b) {
   if (b->thread)
     WaitForSingleObject(b->thread, INFINITE);
 
-  /* the PDH query is only used by the backend thread — release it after join */
+  /* the PDH queries / vendor GPU libraries are only used by the backend
+     thread — release them after join */
   cpu_current_mhz_shutdown();
+  gpu_generic_shutdown();
+  gpu_amd_shutdown();
+  gpu_intel_shutdown();
 
   if (b->thread)
     CloseHandle(b->thread);
@@ -218,7 +222,8 @@ static void set_gpu_selection(Backend *b, int idx) {
 
   if (d->gpu_count <= 0) {
     memset(&b->back.data.gpu, 0, sizeof(b->back.data.gpu));
-    b->back.data.gpu.nvapi_index = -1;
+    b->back.data.gpu.nvapi_index  = -1;
+    b->back.data.gpu.vendor_index = -1;
     d->gpu_sel = 0;
     return;
   }
@@ -379,15 +384,36 @@ static void collect_gpus(Backend *b) {
     GpuInfo *g = &d->gpus[n];
     memset(g, 0, sizeof(*g));
     nvd_set_active_gpu(i);
-    g->is_nvidia   = 1;
-    g->nvapi_index = i;
+    g->is_nvidia    = 1;
+    g->nvapi_index  = i;
+    g->source       = GPU_SRC_NVAPI;
+    g->vendor_index = -1;
     get_gpu_nvd_info_into(g);
     n++;
   }
 
-  if (n < MAX_GPU_DEVICES)
+  if (n < MAX_GPU_DEVICES) {
+    const int first_basic = n;
     n += enum_basic_display_adapters(&d->gpus[n], MAX_GPU_DEVICES - n,
                                      /*skip_nvidia=*/ nv > 0);
+    for (int i = first_basic; i < n; i++) {
+      d->gpus[i].source       = GPU_SRC_BASIC;
+      d->gpus[i].vendor_index = -1;
+    }
+  }
+
+  /* LUIDs first: the vendor modules match their adapters by LUID */
+  gpu_generic_bind(d->gpus, n);
+
+  for (int i = 0; i < n; i++) {
+    GpuInfo *g = &d->gpus[i];
+    if (g->source != GPU_SRC_BASIC)
+      continue;
+    if (g->ven == 0x1002)
+      gpu_amd_bind(g);
+    else if (g->ven == 0x8086)
+      gpu_intel_bind(g);
+  }
 
   d->gpu_count = n;
   d->gpu_sel   = 0;
@@ -434,20 +460,41 @@ static void poll_cpu_voltage(Snapshot *s) { s->cpu_rt.voltage = cpu_wr0_read_vol
 
 static void poll_ram(Snapshot *s) { s->ram_rt.used_mb = get_ram_used_mb(); }
 
-static void poll_gpu(Snapshot *s) {
-  if (!s->data.gpu.is_nvidia) {
-    /* Basic (non-NVAPI) adapter or no GPU: no runtime sensors available */
-    memset(&s->gpu_rt, 0, sizeof(s->gpu_rt));
-    return;
-  }
+static void poll_gpu_nvapi(Snapshot *s) {
+  GpuRuntime *rt = &s->gpu_rt;
 
-  get_nvd_gpu_core_temp(&s->gpu_rt.clock_temp);
-  get_nvd_gpu_mem_temp(&s->gpu_rt.mem_temp);
+  if (get_nvd_gpu_core_temp(&rt->clock_temp) && rt->clock_temp > 0)
+    rt->avail |= GPU_RT_TEMP;
+  if (get_nvd_gpu_mem_temp(&rt->mem_temp) && rt->mem_temp > 0)
+    rt->avail |= GPU_RT_MEM_TEMP;
   {
     unsigned int core_mhz = 0, mem_mhz = 0;
-    get_nvd_gpu_current_core_mem_mhz(&core_mhz, &mem_mhz);
-    s->gpu_rt.curr_core_freq = (int)core_mhz;
-    s->gpu_rt.curr_mem_freq  = (int)mem_mhz;
+    if (get_nvd_gpu_current_core_mem_mhz(&core_mhz, &mem_mhz)) {
+      rt->curr_core_freq = (int)core_mhz;
+      rt->curr_mem_freq  = (int)mem_mhz;
+      if (core_mhz)
+        rt->avail |= GPU_RT_CORE_FREQ;
+      if (mem_mhz)
+        rt->avail |= GPU_RT_MEM_FREQ;
+    }
   }
-  get_nvd_gpu_vram_snapshot(&s->gpu_rt.vram_used, &s->data.gpu.vram_total, &s->gpu_rt.vram_load);
+  if (get_nvd_gpu_vram_snapshot(&rt->vram_used, &s->data.gpu.vram_total, &rt->vram_load))
+    rt->avail |= GPU_RT_VRAM;
+}
+
+/* Vendor library first; the generic D3DKMT / PDH sensors fill whatever it
+   does not report (always the load on NVIDIA: NVAPI has no public call). */
+static void poll_gpu(Snapshot *s) {
+  const GpuInfo *g = &s->data.gpu;
+  memset(&s->gpu_rt, 0, sizeof(s->gpu_rt));
+  if (s->data.devices.gpu_count <= 0)
+    return;
+
+  switch (g->source) {
+  case GPU_SRC_NVAPI: poll_gpu_nvapi(s);           break;
+  case GPU_SRC_ADLX:  gpu_amd_poll(g, &s->gpu_rt);   break;
+  case GPU_SRC_IGCL:  gpu_intel_poll(g, &s->gpu_rt); break;
+  default:                                         break;
+  }
+  gpu_generic_poll(g, &s->gpu_rt);
 }

@@ -30,9 +30,24 @@ typedef struct CpuRuntime {
   int cur_mhz;    /* effective current frequency in MHz, 0 if unavailable */
 } CpuRuntime;
 
+/* Which library describes a GPU (static info + vendor sensors). */
+enum GpuSource {
+  GPU_SRC_BASIC = 0, /* SetupAPI PnP info only (+ generic D3DKMT/PDH sensors) */
+  GPU_SRC_NVAPI,     /* NVIDIA NVAPI                                          */
+  GPU_SRC_ADLX,      /* AMD ADLX                                              */
+  GPU_SRC_IGCL       /* Intel Graphics Control Library                        */
+};
+
 typedef struct GpuInfo {
-  int is_nvidia;   /* 1 = NVAPI-backed (full info + sensors), 0 = basic PnP info */
+  int is_nvidia;   /* 1 = NVAPI-backed (== source GPU_SRC_NVAPI)                 */
   int nvapi_index; /* index in NVAPI physical GPU enumeration, -1 if not NVAPI  */
+  int source;      /* GPU_SRC_*                                                 */
+  int vendor_index;/* index in the ADLX / IGCL enumeration, -1 if not used      */
+  int has_luid;    /* adapter LUID known (DXGI): generic D3DKMT/PDH sensors     */
+  unsigned int luid_low;
+  int luid_high;
+  int is_integrated;          /* integrated GPU (shared system memory)        */
+  unsigned int shared_mem_mb; /* DXGI shared system memory budget, MB         */
   char name[96];
   char vram_type[16];
   unsigned int vram_total;
@@ -53,14 +68,27 @@ typedef struct GpuInfo {
   char drv_date[32];
 } GpuInfo;
 
+/* GpuRuntime.avail bits: which fields hold a valid value this tick. */
+#define GPU_RT_LOAD      (1u << 0)
+#define GPU_RT_TEMP      (1u << 1)
+#define GPU_RT_MEM_TEMP  (1u << 2)
+#define GPU_RT_CORE_FREQ (1u << 3)
+#define GPU_RT_MEM_FREQ  (1u << 4)
+#define GPU_RT_VRAM      (1u << 5)
+#define GPU_RT_POWER     (1u << 6)
+#define GPU_RT_FAN       (1u << 7)
+
 typedef struct GpuRuntime {
-  unsigned int vram_used;
-  double vram_load;
-  int clock_temp;
-  int mem_temp;
-  int curr_mem_freq;
-  int curr_core_freq;
-  unsigned int clock_load;
+  unsigned int avail;   /* GPU_RT_* */
+  unsigned int vram_used; /* MB (dedicated, or shared on integrated GPUs) */
+  double vram_load;       /* memory used, % of vram_total                 */
+  double core_load;       /* busiest engine utilisation, %                */
+  int clock_temp;         /* core temperature, °C                         */
+  int mem_temp;           /* memory temperature, °C                       */
+  int curr_mem_freq;      /* MHz */
+  int curr_core_freq;     /* MHz */
+  double power_w;         /* GPU power, W                                 */
+  int fan_rpm;
 } GpuRuntime;
 
 typedef struct RamInfo {

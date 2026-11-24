@@ -86,6 +86,26 @@ int get_nvd_gpu_arch_info(char *arch, size_t arch_sz, char *die, size_t die_sz, 
 int get_nvd_gpu_vram_bus_bits(const char *die_name, unsigned int *out_bits);
 int get_nvd_gpu_driver_info(char *ver, size_t ver_sz, char *date, size_t date_sz);
 
+/* Vendor-agnostic sensors (gpu/generic): DXGI binds each adapter to its LUID,
+   D3DKMT perf data gives temperature / fan / clocks where the driver reports
+   them (WDDM 2.4+), PDH "GPU Engine" / "GPU Adapter Memory" give the load and
+   memory usage. Poll fills only the fields the vendor module left out.     */
+void gpu_generic_bind(GpuInfo *gpus, int n);
+void gpu_generic_poll(const GpuInfo *g, GpuRuntime *rt);
+void gpu_generic_shutdown(void);
+
+/* AMD (gpu/amd, ADLX, amdadlx64.dll from the Adrenalin driver).
+   bind: 1 if ADLX describes this adapter — fills the static info and sets
+   source = GPU_SRC_ADLX.                                                    */
+int  gpu_amd_bind(GpuInfo *g);
+void gpu_amd_poll(const GpuInfo *g, GpuRuntime *rt);
+void gpu_amd_shutdown(void);
+
+/* Intel (gpu/intel, IGCL, ControlLib.dll from the Intel graphics driver). */
+int  gpu_intel_bind(GpuInfo *g);
+void gpu_intel_poll(const GpuInfo *g, GpuRuntime *rt);
+void gpu_intel_shutdown(void);
+
 /* ===============
   MOTHERBOARD INFO
 ===============*/
