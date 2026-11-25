@@ -91,13 +91,9 @@ static void section_label(struct nk_context *ctx, const char *text) {
   nk_label(ctx, text, NK_TEXT_LEFT);
 }
 
-void ui_stability_group(struct nk_context *ctx, struct AppState *S) {
+void ui_stability_update(struct AppState *S) {
   StabUiState *u = &g_ui;
   stab_read_ui(&S->stab, u);
-
-  const int bench_busy = (int)S->bench.running;
-  const int avx2 = stab_avx2_supported();
-  const int custom = (S->stab_dur_sel == DUR_CUSTOM);
 
   /* sensor extremes for the current run */
   if (u->running && !g_was_running) { g_temp_max = -1; g_vid_min = g_vid_max = 0.0; }
@@ -111,7 +107,10 @@ void ui_stability_group(struct nk_context *ctx, struct AppState *S) {
       if (v > g_vid_max) g_vid_max = v;
     }
   }
+}
 
+float ui_stability_group_height(const struct nk_context *ctx) {
+  const StabUiState *u = &g_ui;
   /* group height follows the content: no inner scrollbar */
   const float sy = ctx->style.window.spacing.y;
   const int thread_rows = (u->ncpu + 3) / 4;
@@ -127,9 +126,19 @@ void ui_stability_group(struct nk_context *ctx, struct AppState *S) {
           + (float)thread_rows * (ROW_H + sy)                   /* thread map     */
           + (float)log_rows * (LOG_H + sy)                      /* log            */
           + 4.0f;
+  return h;
+}
 
-  nk_layout_row_dynamic(ctx, h, 1);
-  if (!nk_group_begin(ctx, "CPU stability test",
+void ui_stability_group(struct nk_context *ctx, struct AppState *S) {
+  StabUiState *u = &g_ui;   /* read by ui_stability_update() this frame */
+
+  const int bench_busy = (int)S->bench.running;
+  const int ram_busy   = (int)S->ram.running;
+  const int avx2 = stab_avx2_supported();
+  const int custom = (S->stab_dur_sel == DUR_CUSTOM);
+
+  nk_layout_row_dynamic(ctx, ui_stability_group_height(ctx), 1);
+  if (!nk_group_begin(ctx, "Stability test",
                       NK_WINDOW_TITLE | NK_WINDOW_BORDER | NK_WINDOW_NO_SCROLLBAR))
     return;
 
@@ -192,9 +201,9 @@ void ui_stability_group(struct nk_context *ctx, struct AppState *S) {
   nk_spacer(ctx);
   if (u->running) {
     if (nk_button_label(ctx, "Stop test")) stab_stop(&S->stab);
-  } else if (bench_busy) {
+  } else if (bench_busy || ram_busy) {
     nk_widget_disable_begin(ctx);
-    nk_button_label(ctx, "Benchmark running");
+    nk_button_label(ctx, bench_busy ? "Benchmark running" : "RAM test running");
     nk_widget_disable_end(ctx);
   } else if (nk_button_label(ctx, "Start test")) {
     if (stab_start(&S->stab, S->stab_test_sel, selected_duration_sec(S), S->stab_stop_on_error))

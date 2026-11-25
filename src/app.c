@@ -69,11 +69,19 @@ int app_init(struct AppState *S, int w, int h, const char *title) {
     S->stab_custom_min    = 60;
     S->stab_stop_on_error = 1;
 
+    /* RAM test settings (config_load may override them) */
+    S->ram_test_sel      = RAM_TEST_MIXED;
+    S->ram_amount_sel    = RAM_AMOUNT_70;
+    S->ram_dur_sel       = 1;
+    S->ram_custom_min    = 60;
+    S->ram_stop_on_error = 1;
+
     /* Nuklear: init, fonts, default theme */
     nk_setup_init(S);
     config_load(S); /* override theme and dont_ask from saved config */
     bench_init(&S->bench);
     stab_init(&S->stab);
+    ram_init(&S->ram);
     bench_sync_init(&S->bench_sync);
     S->overlay_enabled = 0;
     overlay_init(&S->overlay, S->window);
@@ -137,6 +145,7 @@ void app_shutdown(struct AppState *S) {
     overlay_shutdown(&S->overlay);
     bench_sync_shutdown(&S->bench_sync);
     stab_shutdown(&S->stab);
+    ram_shutdown(&S->ram);
     bench_shutdown(&S->bench);
     backend_stop(&S->backend);
 

@@ -46,6 +46,16 @@ void config_load(struct AppState *S) {
             S->stab_custom_min = v;
         if (sscanf(line, "stab_stop_on_error=%d", &v) == 1)
             S->stab_stop_on_error = v ? 1 : 0;
+        if (sscanf(line, "ram_test=%d", &v) == 1 && v >= 0 && v < RAM_TEST_COUNT)
+            S->ram_test_sel = v;
+        if (sscanf(line, "ram_amount=%d", &v) == 1 && v >= 0 && v < RAM_AMOUNT_COUNT)
+            S->ram_amount_sel = v;
+        if (sscanf(line, "ram_duration=%d", &v) == 1 && v >= 0 && v < 16)
+            S->ram_dur_sel = v;
+        if (sscanf(line, "ram_custom_min=%d", &v) == 1 && v >= 1 && v <= 99999)
+            S->ram_custom_min = v;
+        if (sscanf(line, "ram_stop_on_error=%d", &v) == 1)
+            S->ram_stop_on_error = v ? 1 : 0;
     }
     fclose(f);
 }
@@ -66,5 +76,10 @@ void config_save(const struct AppState *S) {
     fprintf(f, "stab_duration=%d\n",     S->stab_dur_sel);
     fprintf(f, "stab_custom_min=%d\n",   S->stab_custom_min);
     fprintf(f, "stab_stop_on_error=%d\n", S->stab_stop_on_error ? 1 : 0);
+    fprintf(f, "ram_test=%d\n",          S->ram_test_sel);
+    fprintf(f, "ram_amount=%d\n",        S->ram_amount_sel);
+    fprintf(f, "ram_duration=%d\n",      S->ram_dur_sel);
+    fprintf(f, "ram_custom_min=%d\n",    S->ram_custom_min);
+    fprintf(f, "ram_stop_on_error=%d\n", S->ram_stop_on_error ? 1 : 0);
     fclose(f);
 }

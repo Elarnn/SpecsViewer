@@ -155,6 +155,9 @@ static void bench_draw_reference_rows(struct nk_context *ctx, const struct AppSt
     nk_spacer(ctx);
 }
 
+static int g_cpu_section_collapsed = 0;
+static int g_ram_section_collapsed = 0;
+
 void ui_page_bench(struct nk_context *ctx, const struct AppState *S) {
   struct AppState *M = (struct AppState *)S;
   BenchSubmitStatus submit_st = (BenchSubmitStatus)M->bench_sync.submit_status;
@@ -190,8 +193,19 @@ void ui_page_bench(struct nk_context *ctx, const struct AppState *S) {
   if (!nk_group_begin(ctx, "BenchPage", 0))
     return;
 
+  /* test states (and CPU sensor extremes) are tracked also while collapsed */
+  ui_stability_update(M);
+  ui_ram_stress_update(M);
+
+  /* ── "CPU" section: benchmark + stability test, collapsible ─────────────── */
+  const float sy = ctx->style.window.spacing.y;
+  const float cpu_content_h = g_h + sy + ui_stability_group_height(ctx) + sy;
+  UiSection cpu_sec;
+  if (ui_section_begin(ctx, &cpu_sec, "CPUSection", "CPU", cpu_content_h,
+                    &g_cpu_section_collapsed)) {
+
   nk_layout_row_dynamic(ctx, g_h, 1);
-  if (nk_group_begin(ctx, "CPU benchmark",
+  if (nk_group_begin(ctx, "Benchmark",
                      NK_WINDOW_TITLE | NK_WINDOW_BORDER | NK_WINDOW_NO_SCROLLBAR)) {
 
     /* ── Processor and reference (the charts compare against it) ────────── */
@@ -266,13 +280,14 @@ void ui_page_bench(struct nk_context *ctx, const struct AppState *S) {
     nk_spacing(ctx, 1);
 
     /* Btn 1: Start benchmark / Stop */
-    const int stab_busy = (int)M->stab.running;   /* stability test owns the CPU */
+    /* a stability test (CPU or RAM) owns the CPU */
+    const int stab_busy = (int)M->stab.running || (int)M->ram.running;
     if (st.running) {
       if (nk_button_label(ctx, "Stop"))
         bench_stop(&M->bench);
     } else if (stab_busy) {
       push_disabled_btn_style(ctx, &saved_style);
-      nk_button_label(ctx, "Stability busy");
+      nk_button_label(ctx, M->ram.running ? "RAM test running" : "Stability busy");
       ctx->style.button = saved_style;
     } else {
       if (nk_button_label(ctx, "Start benchmark")) {
@@ -313,6 +328,19 @@ void ui_page_bench(struct nk_context *ctx, const struct AppState *S) {
 
   /* ── Stability test ─────────────────────────────────────────────────────── */
   ui_stability_group(ctx, M);
+
+    nk_group_end(ctx); /* CPUSection */
+  }
+  ui_section_end(ctx, &cpu_sec);
+
+  /* ── "RAM" section: memory stress / stability test, collapsible ─────────── */
+  UiSection ram_sec;
+  if (ui_section_begin(ctx, &ram_sec, "RAMSection", "RAM",
+                    ui_ram_stress_group_height(ctx) + sy, &g_ram_section_collapsed)) {
+    ui_ram_stress_group(ctx, M);
+    nk_group_end(ctx); /* RAMSection */
+  }
+  ui_section_end(ctx, &ram_sec);
 
   nk_group_end(ctx);   /* BenchPage */
 }

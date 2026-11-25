@@ -102,3 +102,7 @@ const char *stab_test_name(int test);
 const char *stab_test_description(int test);
 /* 1 if the CPU and the OS support AVX2 + FMA. */
 int stab_avx2_supported(void);
+
+/* WHEA-Logger events in the System log since `since_utc`, -1 if the log
+   cannot be read. Shared with the RAM test. */
+int stab_whea_count_since(const SYSTEMTIME *since_utc);

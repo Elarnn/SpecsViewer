@@ -9,6 +9,8 @@
 #include "update/updater_check.h"
 #include "net/bench_sync.h"
 #include "bench/stability.h"
+#include "bench/ram_stress.h"
+#include "core/security/secure.h"
 #include "ui/overlay/overlay.h"
 
 
@@ -36,8 +38,19 @@ struct AppState {
   char    stab_custom_buf[8]; /* edit buffer of the custom duration */
   nk_bool stab_stop_on_error;
 
+  // ====== RAM stress / stability test ======
+  RamStressState ram;
+  int     ram_test_sel;       /* enum RamTest */
+  int     ram_amount_sel;     /* enum RamAmount */
+  int     ram_dur_sel;        /* index into the duration presets */
+  int     ram_custom_min;
+  char    ram_custom_buf[8];
+  nk_bool ram_stop_on_error;
+
   // ====== Результаты Security Scan (аппаратные механизмы защиты) ======
   Snapshot sec_snap; // data.sec заполнен сканом
+  CpuVulnInfo sec_vuln; // CPU vulnerabilities, filled by the scan (scan_cs)
+  WinProtInfo sec_win;  // Windows protection, filled by the scan (scan_cs)
   int sec_ready;     // 1 когда результаты скана готовы
   int fp_win_open;
   int usermode_warn_open;

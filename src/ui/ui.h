@@ -60,8 +60,40 @@ void ui_page_secure(struct nk_context *ctx, const struct AppState *S);
 void ui_page_sensors(struct nk_context *ctx, struct AppState *S);
 void sensors_update_graphs(const struct AppState *S);
 void ui_page_bench(struct nk_context *ctx, const struct AppState *S);
-/* "CPU stability test" group, drawn on the Bench page under the benchmark */
-void ui_stability_group(struct nk_context *ctx, struct AppState *S);
+/* "CPU stability test" group, drawn on the Bench page under the benchmark.
+   ui_stability_update() reads the test state and tracks sensor extremes —
+   call it every frame, also while the group is collapsed; the height and the
+   group use that state. */
+void  ui_stability_update(struct AppState *S);
+float ui_stability_group_height(const struct nk_context *ctx);
+void  ui_stability_group(struct nk_context *ctx, struct AppState *S);
+/* ── Collapsible section (ui/components/ui_section.c) ─────────────────────
+   A titled, bordered group whose title bar toggles it (open: down arrow,
+   collapsed: right arrow; only the title bar is drawn while collapsed).
+     UiSection sec;
+     if (ui_section_begin(ctx, &sec, "Id", "Title", content_h, &collapsed)) {
+       ... rows, content_h tall in total ...
+       nk_group_end(ctx);
+     }
+     ui_section_end(ctx, &sec);   // always: draws the arrow over the title bar
+   A click on the title bar takes effect from the next frame. */
+typedef struct UiSection {
+  struct nk_rect header;    /* title bar, screen coordinates      */
+  int            open;
+  int            visible;
+  int            collapsed_drawn; /* state this frame was laid out with */
+} UiSection;
+int   ui_section_begin(struct nk_context *ctx, UiSection *sec, const char *id,
+                       const char *title, float content_h, int *collapsed);
+void  ui_section_end(struct nk_context *ctx, const UiSection *sec);
+/* total row height the section takes for content_h of content */
+float ui_section_height(const struct nk_context *ctx, float content_h, int collapsed);
+
+/* RAM stress / stability test group (RAM section of the Bench page), same
+   pattern: update every frame, then height / group. */
+void  ui_ram_stress_update(struct AppState *S);
+float ui_ram_stress_group_height(const struct nk_context *ctx);
+void  ui_ram_stress_group(struct nk_context *ctx, struct AppState *S);
 void ui_window_hardware_fingerprint(struct nk_context *ctx, struct AppState *S, int ww,
                            int wh);
 void ui_window_usermode_warn(struct nk_context *ctx, struct AppState *S, int ww,

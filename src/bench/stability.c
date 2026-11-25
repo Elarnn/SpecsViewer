@@ -301,6 +301,10 @@ static int whea_count_since(const SYSTEMTIME *since) {
   return n;
 }
 
+int stab_whea_count_since(const SYSTEMTIME *since_utc) {
+  return whea_count_since(since_utc);
+}
+
 /* ---------- state helpers ------------------------------------------------- */
 
 static uint64_t g_ref[K_NCOMPUTE][STAB_NSEEDS];
