@@ -59,6 +59,7 @@ struct AppState {
   nk_bool gpus_temp_stop;     /* stop at the temperature limit */
   int     gpus_temp_sel;      /* index into the temperature limits */
   int     gpus_started_sel;   /* GPU index the running test uses */
+  int     gpus_dev_sel;       /* GPU chosen for the test, -1 = the GPU page's choice */
 
   // ====== Результаты Security Scan (аппаратные механизмы защиты) ======
   Snapshot sec_snap; // data.sec заполнен сканом

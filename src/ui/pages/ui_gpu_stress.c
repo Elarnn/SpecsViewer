@@ -50,6 +50,51 @@ static double selected_duration_sec(const struct AppState *S) {
 
 int ui_gpu_stress_running(const struct AppState *S) { return (int)S->gpus.running; }
 
+static int test_device_index(const struct AppState *S);
+
+/* the other GPUs must be polled while a test runs, or while the test's GPU
+   list names a card other than the one selected on the GPU page */
+int ui_gpu_stress_needs_all_gpus(const struct AppState *S) {
+  if (S->gpus.running) return 1;
+  const int dev = test_device_index(S);
+  return dev >= 0 && dev != S->snap.data.devices.gpu_sel;
+}
+
+/* GPU the test will run on: the one chosen in the group's GPU list, else the
+   card selected on the GPU page, else the first card with a Direct3D adapter.
+   -1 = none has one (the engine then uses the system default GPU). */
+static int test_device_index(const struct AppState *S) {
+  const DeviceList *dl = &S->snap.data.devices;
+  const int pick = S->gpus_dev_sel;
+  if (pick >= 0 && pick < dl->gpu_count && dl->gpus[pick].has_luid)
+    return pick;
+  if (dl->gpu_sel >= 0 && dl->gpu_sel < dl->gpu_count && dl->gpus[dl->gpu_sel].has_luid)
+    return dl->gpu_sel;
+  for (int i = 0; i < dl->gpu_count; i++)
+    if (dl->gpus[i].has_luid) return i;
+  return -1;
+}
+
+/* Runtime sensors of the GPU the test runs on: matched by the adapter LUID
+   the engine reports. The selected GPU reads from gpu_rt, another one from
+   gpus_rt (polled while the test runs). NULL = not known (yet). */
+static const GpuRuntime *test_gpu_rt(const struct AppState *S) {
+  const GpuStressUi *u = &g_ui;
+  const DeviceList *dl = &S->snap.data.devices;
+  if (!u->run_has_luid)
+    return NULL;
+  for (int i = 0; i < dl->gpu_count; i++) {
+    const GpuInfo *g = &dl->gpus[i];
+    if (!g->has_luid || g->luid_low != u->run_luid.LowPart ||
+        g->luid_high != u->run_luid.HighPart)
+      continue;
+    if (i == dl->gpu_sel)
+      return &S->snap.gpu_rt;
+    return S->snap.gpus_rt_valid ? &S->snap.gpus_rt[i] : NULL;
+  }
+  return NULL;
+}
+
 /* every frame, also while the section is collapsed: state, sensors pushed to
    the test window, extremes and the temperature limit */
 void ui_gpu_stress_update(struct AppState *S) {
@@ -61,14 +106,15 @@ void ui_gpu_stress_update(struct AppState *S) {
   if (!u->running)
     return;
 
-  /* sensors of the GPU under test (the selection may change meanwhile) */
-  const int same = S->snap.data.devices.gpu_sel == S->gpus_started_sel;
-  const GpuRuntime *rt = &S->snap.gpu_rt;
-  const int temp = (same && (rt->avail & GPU_RT_TEMP)) ? rt->clock_temp : -1;
-  const double pw = (same && (rt->avail & GPU_RT_POWER)) ? rt->power_w : 0.0;
+  /* sensors of the GPU the test really runs on (by adapter LUID), which may
+     differ from the selected one */
+  const GpuRuntime *rt = test_gpu_rt(S);
+  const int ok = rt != NULL;
+  const int temp = (ok && (rt->avail & GPU_RT_TEMP)) ? rt->clock_temp : -1;
+  const double pw = (ok && (rt->avail & GPU_RT_POWER)) ? rt->power_w : 0.0;
   gpu_stress_set_sensors(&S->gpus, temp, pw,
-                         (same && (rt->avail & GPU_RT_CORE_FREQ)) ? rt->curr_core_freq : 0,
-                         (same && (rt->avail & GPU_RT_LOAD)) ? rt->core_load : -1.0);
+                         (ok && (rt->avail & GPU_RT_CORE_FREQ)) ? rt->curr_core_freq : 0,
+                         (ok && (rt->avail & GPU_RT_LOAD)) ? rt->core_load : -1.0);
 
   if (u->status == GPUS_STATUS_RUNNING) {
     if (temp > g_temp_max) g_temp_max = temp;
@@ -130,7 +176,7 @@ float ui_gpu_stress_group_height(const struct nk_context *ctx) {
   const struct nk_user_font *font = ctx->style.font;
   return (font ? font->height : 14.0f) + 4.0f * 4.0f        /* title bar   */
        + 2.0f * ctx->style.window.group_padding.y
-       + 3.0f * (24 + sy) + 2.0f * (ROW_H + sy) + (28 + sy) /* settings    */
+       + 4.0f * (24 + sy) + (ROW_H + sy) + (28 + sy)        /* settings    */
        + (6 + sy) + (20 + sy) + 4.0f * (ROW_H + sy)         /* status      */
        + (result ? (26 + sy) : 0.0f)                        /* result      */
        + (6 + sy) + (ROW_H + sy)                            /* log title   */
@@ -143,7 +189,9 @@ void ui_gpu_stress_group(struct nk_context *ctx, struct AppState *S) {
   const int custom = (S->gpus_dur_sel == DUR_CUSTOM);
   const int cpu_bench = (int)S->bench.running;
   const int cpu_tests = (int)S->stab.running || (int)S->ram.running;
-  const GpuInfo *g = &S->snap.data.gpu;
+  const DeviceList *dl = &S->snap.data.devices;
+  const int dev = test_device_index(S);          /* -1: system default GPU */
+  const GpuInfo *g = dev >= 0 ? &dl->gpus[dev] : NULL;
 
   nk_layout_row_dynamic(ctx, ui_gpu_stress_group_height(ctx), 1);
   if (!nk_group_begin_titled(ctx, "GPUStressTest", "Stress test & benchmark",
@@ -152,6 +200,38 @@ void ui_gpu_stress_group(struct nk_context *ctx, struct AppState *S) {
 
   /* ── settings ────────────────────────────────────────────────────────── */
   if (u->running) nk_widget_disable_begin(ctx);
+
+  /* GPU under test: only cards with a Direct3D adapter (LUID) can run it */
+  nk_layout_row_template_begin(ctx, 24);
+  nk_layout_row_template_push_static(ctx, 72);
+  nk_layout_row_template_push_static(ctx, 443);
+  nk_layout_row_template_push_dynamic(ctx);
+  nk_layout_row_template_end(ctx);
+  {
+    static char names[MAX_GPU_DEVICES][112];
+    const char *items[MAX_GPU_DEVICES];
+    int map[MAX_GPU_DEVICES], n = 0, cur = 0;
+    for (int i = 0; i < dl->gpu_count && n < MAX_GPU_DEVICES; i++) {
+      if (!dl->gpus[i].has_luid) continue;
+      snprintf(names[n], sizeof(names[n]), "#%d   %s", i + 1,
+               dl->gpus[i].name[0] ? dl->gpus[i].name : "Unknown GPU");
+      if (i == dev) cur = n;
+      items[n] = names[n];
+      map[n++] = i;
+    }
+    nk_label(ctx, "GPU:", NK_TEXT_LEFT);
+    if (n == 0) {
+      static const char *def[1] = { "System default GPU" };
+      nk_combo(ctx, def, 1, 0, 22, nk_vec2(443, 60));
+    } else {
+      int c = nk_combo(ctx, items, n, cur, 22, nk_vec2(443, 30.0f * (float)n + 16.0f));
+      if (!u->running && c != cur) {
+        S->gpus_dev_sel = map[c];
+        config_save(S);
+      }
+    }
+    nk_spacer(ctx);
+  }
 
   nk_layout_row_template_begin(ctx, 24);
   nk_layout_row_template_push_static(ctx, 72);
@@ -220,11 +300,6 @@ void ui_gpu_stress_group(struct nk_context *ctx, struct AppState *S) {
 
   nk_layout_row_dynamic(ctx, ROW_H, 1);
   nk_label(ctx, gpu_stress_mode_description(S->gpus_mode_sel), NK_TEXT_LEFT);
-  nk_layout_row_dynamic(ctx, ROW_H, 1);
-  if (u->running && u->adapter[0])
-    nk_labelf(ctx, NK_TEXT_LEFT, "Runs on: %s", u->adapter);
-  else
-    nk_labelf(ctx, NK_TEXT_LEFT, "Runs on: %s", g->name[0] ? g->name : "default GPU");
 
   /* ── buttons ─────────────────────────────────────────────────────────── */
   nk_layout_row_template_begin(ctx, 28);
@@ -241,14 +316,15 @@ void ui_gpu_stress_group(struct nk_context *ctx, struct AppState *S) {
     nk_spacer(ctx);
     nk_spacer(ctx);
   } else {
-    const LUID luid = { g->luid_low, g->luid_high };
+    const LUID luid = { g ? g->luid_low : 0, g ? g->luid_high : 0 };
+    const int has_luid = g ? g->has_luid : 0;
     /* the stress test may run next to the CPU / RAM tests (full-system load),
        never next to a benchmark */
     if (cpu_bench) nk_widget_disable_begin(ctx);
     if (nk_button_label(ctx, "Start stress test") && !cpu_bench) {
       if (gpu_stress_start(&S->gpus, 0, S->gpus_mode_sel, S->gpus_res_sel,
-                           selected_duration_sec(S), S->gpus_stop_on_error, g->has_luid, luid)) {
-        S->gpus_started_sel = S->snap.data.devices.gpu_sel;
+                           selected_duration_sec(S), S->gpus_stop_on_error, has_luid, luid)) {
+        S->gpus_started_sel = dev;
         config_save(S);
       }
     }
@@ -258,8 +334,8 @@ void ui_gpu_stress_group(struct nk_context *ctx, struct AppState *S) {
     if (bench_blocked) nk_widget_disable_begin(ctx);
     if (nk_button_label(ctx, bench_blocked ? "CPU test running" : "Run benchmark") && !bench_blocked) {
       if (gpu_stress_start(&S->gpus, 1, S->gpus_mode_sel, S->gpus_res_sel, 0.0,
-                           S->gpus_stop_on_error, g->has_luid, luid)) {
-        S->gpus_started_sel = S->snap.data.devices.gpu_sel;
+                           S->gpus_stop_on_error, has_luid, luid)) {
+        S->gpus_started_sel = dev;
         config_save(S);
       }
     }
@@ -305,7 +381,17 @@ void ui_gpu_stress_group(struct nk_context *ctx, struct AppState *S) {
       nk_label(ctx, "VRAM errors: -", NK_TEXT_LEFT);
     }
 
-    const GpuRuntime *rt = &S->snap.gpu_rt;
+    /* the card under test while it runs, the card in the GPU list otherwise */
+    static const GpuRuntime k_none;
+    const GpuRuntime *rt = &k_none;
+    if (u->running) {
+      const GpuRuntime *trt = test_gpu_rt(S);
+      if (trt) rt = trt;
+    } else if (dev < 0 || dev == dl->gpu_sel) {
+      rt = &S->snap.gpu_rt;
+    } else if (S->snap.gpus_rt_valid) {
+      rt = &S->snap.gpus_rt[dev];
+    }
     if (rt->avail & GPU_RT_TEMP) {
       if (g_temp_max > 0)
         nk_labelf(ctx, NK_TEXT_LEFT, "GPU temp: %d C   (max %d C)", rt->clock_temp, g_temp_max);

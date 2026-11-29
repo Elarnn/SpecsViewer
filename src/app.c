@@ -84,6 +84,7 @@ int app_init(struct AppState *S, int w, int h, const char *title) {
     S->gpus_stop_on_error = 0;
     S->gpus_temp_stop     = 1;   /* on by default: the stress test is a power virus */
     S->gpus_temp_sel      = 3;   /* 90 C */
+    S->gpus_dev_sel       = -1;  /* follow the GPU page until chosen */
 
     /* Nuklear: init, fonts, default theme */
     nk_setup_init(S);
@@ -125,8 +126,10 @@ void app_frame(struct AppState *S) {
     glfwPollEvents();
     nk_glfw3_new_frame(&S->nkglfw);
 
-    /* the overlay shows every discrete GPU: poll the other ones only then */
-    backend_poll_all_gpus(&S->backend, S->overlay_enabled && S->overlay.visible);
+    /* the overlay shows every discrete GPU, the GPU test reads the card it
+       runs on: poll the other GPUs only then */
+    backend_poll_all_gpus(&S->backend, (S->overlay_enabled && S->overlay.visible) ||
+                                           ui_gpu_stress_needs_all_gpus(S));
     backend_read(&S->backend, &S->snap);
     /* GPU test: sensors for its window and the temperature limit, on every page */
     ui_gpu_stress_update(S);

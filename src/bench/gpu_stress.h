@@ -66,6 +66,8 @@ typedef struct GpuStressState {
   int    stop_on_error;
   LUID   luid;                    /* adapter, LowPart = HighPart = 0: default */
   int    has_luid;
+  LUID   run_luid;                /* adapter the test really runs on (cs) */
+  int    run_has_luid;
 
   /* sensors pushed by the UI thread, drawn in the window (cs) */
   int    temp_c;                  /* -1 = n/a */
@@ -105,6 +107,8 @@ typedef struct GpuStressUi {
   unsigned long long vram_tested_mb;
   int    bench_phase;
   char   adapter[128];
+  LUID   run_luid;                /* adapter the test runs on */
+  int    run_has_luid;
   int    log_n;
   char   log[GPUS_LOG_LINES][GPUS_LOG_LEN];
 } GpuStressUi;

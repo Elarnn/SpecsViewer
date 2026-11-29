@@ -101,6 +101,8 @@ void  ui_gpu_stress_update(struct AppState *S);
 float ui_gpu_stress_group_height(const struct nk_context *ctx);
 void  ui_gpu_stress_group(struct nk_context *ctx, struct AppState *S);
 int   ui_gpu_stress_running(const struct AppState *S);
+/* 1 = the backend must also poll GPUs other than the selected one */
+int   ui_gpu_stress_needs_all_gpus(const struct AppState *S);
 void ui_window_hardware_fingerprint(struct nk_context *ctx, struct AppState *S, int ww,
                            int wh);
 void ui_window_usermode_warn(struct nk_context *ctx, struct AppState *S, int ww,

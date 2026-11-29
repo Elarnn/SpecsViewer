@@ -70,6 +70,8 @@ void config_load(struct AppState *S) {
             S->gpus_temp_stop = v ? 1 : 0;
         if (sscanf(line, "gpu_test_temp_limit=%d", &v) == 1 && v >= 0 && v < 5)
             S->gpus_temp_sel = v;
+        if (sscanf(line, "gpu_test_device=%d", &v) == 1 && v >= -1 && v < MAX_GPU_DEVICES)
+            S->gpus_dev_sel = v;
     }
     fclose(f);
 }
@@ -102,5 +104,6 @@ void config_save(const struct AppState *S) {
     fprintf(f, "gpu_test_stop_on_error=%d\n", S->gpus_stop_on_error ? 1 : 0);
     fprintf(f, "gpu_test_temp_stop=%d\n",     S->gpus_temp_stop ? 1 : 0);
     fprintf(f, "gpu_test_temp_limit=%d\n",    S->gpus_temp_sel);
+    fprintf(f, "gpu_test_device=%d\n",        S->gpus_dev_sel);
     fclose(f);
 }

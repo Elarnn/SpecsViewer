@@ -556,16 +556,15 @@ static void poll_gpu(Backend *b, Snapshot *s) {
   if (!b->poll_all_gpus)
     return;
 
-  /* the other GPUs the overlay shows (two discrete cards, ...) */
-  int idx[MAX_GPU_DEVICES];
-  const int n = gpu_overlay_list(&s->data, idx);
+  /* every other GPU with sensors: the overlay shows the discrete ones, the
+     GPU test may run on a card other than the selected one */
   memset(s->gpus_rt, 0, sizeof(s->gpus_rt));
   s->gpus_rt[s->data.devices.gpu_sel] = s->gpu_rt;
-  for (int k = 0; k < n; k++) {
-    if (idx[k] == s->data.devices.gpu_sel)
+  for (int i = 0; i < s->data.devices.gpu_count; i++) {
+    GpuInfo *g = &s->data.devices.gpus[i];
+    if (i == s->data.devices.gpu_sel || !gpu_has_sensors(g))
       continue;
-    GpuInfo *g = &s->data.devices.gpus[idx[k]];
-    poll_one_gpu(g, &s->gpus_rt[idx[k]], &g->vram_total);
+    poll_one_gpu(g, &s->gpus_rt[i], &g->vram_total);
   }
   if (s->data.gpu.is_nvidia)  /* NVAPI calls follow the selected card again */
     nvd_set_active_gpu(s->data.gpu.nvapi_index);

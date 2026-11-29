@@ -325,6 +325,11 @@ static int create_device(Ctx *c) {
     if (hit) {
       c->adapter = a;
       WideCharToMultiByte(CP_UTF8, 0, d.Description, -1, st->adapter, sizeof(st->adapter), NULL, NULL);
+      /* the adapter really used: the UI reads the sensors of this GPU */
+      EnterCriticalSection(&st->cs);
+      st->run_luid = d.AdapterLuid;
+      st->run_has_luid = 1;
+      LeaveCriticalSection(&st->cs);
       break;
     }
     IDXGIAdapter1_Release(a);
@@ -333,6 +338,8 @@ static int create_device(Ctx *c) {
     gs_log(st, "The selected GPU is not available to Direct3D (compute mode?)");
     return 0;
   }
+  if (!st->has_luid)
+    gs_log(st, "The selected GPU has no Direct3D adapter: the test runs on %s", st->adapter);
 
   static const D3D_FEATURE_LEVEL fl[] = { D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0 };
   D3D_FEATURE_LEVEL got;
@@ -1128,6 +1135,7 @@ int gpu_stress_start(GpuStressState *st, int benchmark, int mode, int res, doubl
   st->vram_tested_mb = 0;
   st->bench_phase = 0;
   st->adapter[0] = 0;
+  st->run_has_luid = 0;
   st->log_count = 0;
   st->stop_reason_temp = 0;
   LeaveCriticalSection(&st->cs);
@@ -1181,6 +1189,8 @@ void gpu_stress_read_ui(GpuStressState *st, GpuStressUi *out) {
   out->vram_tested_mb = st->vram_tested_mb;
   out->bench_phase  = st->bench_phase;
   memcpy(out->adapter, st->adapter, sizeof(out->adapter));
+  out->run_luid     = st->run_luid;
+  out->run_has_luid = st->run_has_luid;
   int n = st->log_count < GPUS_LOG_LINES ? st->log_count : GPUS_LOG_LINES;
   int first = st->log_count - n;
   for (int i = 0; i < n; i++)

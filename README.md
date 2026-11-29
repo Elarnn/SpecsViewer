@@ -143,7 +143,7 @@ The benchmark, the CPU test and the RAM test cannot run at the same time.
 
 ### GPU stress test and benchmark
 
-The **GPU** section of the **Bench** page loads the graphics card to 100% in its own window, like a classic "power virus" test, and checks that it computes correctly. It runs on the GPU selected on the GPU page (Direct3D 11), so any card of a multi-GPU system can be tested.
+The **GPU** section of the **Bench** page loads the graphics card to 100% in its own window, like a classic "power virus" test, and checks that it computes correctly. The **GPU** list of the section picks the card to test (Direct3D 11), so any card of a multi-GPU system can be tested; the temperature and other sensors always follow the card under test.
 
 - The window renders a raymarched, metal-textured Moebius strip off screen at the chosen resolution (720p to 4K) and shows FPS, time, temperature, load, clock and errors on top. Closing the window stops the test; minimizing it keeps the load.
 - **Start stress test**: full load for 5 minutes to 3 hours, a custom time or **Unlimited**.
