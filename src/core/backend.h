@@ -159,9 +159,18 @@ typedef struct SystemData {
 typedef struct Snapshot {
   SystemData data;
   CpuRuntime cpu_rt;
-  GpuRuntime gpu_rt;
+  GpuRuntime gpu_rt;   /* selected GPU */
   RamRuntime ram_rt;
+  /* every GPU of data.devices, filled only while backend_poll_all_gpus() is
+     on (the overlay shows several cards); gpus_rt[gpu_sel] == gpu_rt */
+  GpuRuntime gpus_rt[MAX_GPU_DEVICES];
+  int        gpus_rt_valid;
 } Snapshot;
+
+/* GPUs the overlay shows: the selected one plus every other discrete GPU
+   with sensors (an integrated GPU next to a discrete one is left out).
+   Fills idx[] with device indices in list order; returns the count. */
+int gpu_overlay_list(const SystemData *d, int idx[MAX_GPU_DEVICES]);
 
 typedef struct Backend {
   void *thread;
@@ -173,6 +182,7 @@ typedef struct Backend {
   double poll_hz_slow;
   volatile long req_cpu_sel; /* pending CPU selection (index), -1 = none */
   volatile long req_gpu_sel; /* pending GPU selection (index), -1 = none */
+  volatile long poll_all_gpus; /* 1 = also poll the other GPUs (overlay) */
 } Backend;
 
 /* cpu_sel / gpu_sel: initial device selection (clamped to detected range). */
@@ -184,3 +194,7 @@ void backend_read(Backend *b, Snapshot *out);
    backend thread; the new device appears in the next published snapshot. */
 void backend_select_cpu(Backend *b, int index);
 void backend_select_gpu(Backend *b, int index);
+
+/* on = also poll the sensors of the other GPUs into Snapshot.gpus_rt
+   (costs extra driver calls, so only while the overlay needs them). */
+void backend_poll_all_gpus(Backend *b, int on);

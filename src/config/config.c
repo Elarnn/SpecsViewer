@@ -56,6 +56,20 @@ void config_load(struct AppState *S) {
             S->ram_custom_min = v;
         if (sscanf(line, "ram_stop_on_error=%d", &v) == 1)
             S->ram_stop_on_error = v ? 1 : 0;
+        if (sscanf(line, "gpu_test_mode=%d", &v) == 1 && v >= 0 && v < GPUS_MODE_COUNT)
+            S->gpus_mode_sel = v;
+        if (sscanf(line, "gpu_test_res=%d", &v) == 1 && v >= 0 && v < GPUS_RES_COUNT)
+            S->gpus_res_sel = v;
+        if (sscanf(line, "gpu_test_duration=%d", &v) == 1 && v >= 0 && v < 16)
+            S->gpus_dur_sel = v;
+        if (sscanf(line, "gpu_test_custom_min=%d", &v) == 1 && v >= 1 && v <= 99999)
+            S->gpus_custom_min = v;
+        if (sscanf(line, "gpu_test_stop_on_error=%d", &v) == 1)
+            S->gpus_stop_on_error = v ? 1 : 0;
+        if (sscanf(line, "gpu_test_temp_stop=%d", &v) == 1)
+            S->gpus_temp_stop = v ? 1 : 0;
+        if (sscanf(line, "gpu_test_temp_limit=%d", &v) == 1 && v >= 0 && v < 5)
+            S->gpus_temp_sel = v;
     }
     fclose(f);
 }
@@ -81,5 +95,12 @@ void config_save(const struct AppState *S) {
     fprintf(f, "ram_duration=%d\n",      S->ram_dur_sel);
     fprintf(f, "ram_custom_min=%d\n",    S->ram_custom_min);
     fprintf(f, "ram_stop_on_error=%d\n", S->ram_stop_on_error ? 1 : 0);
+    fprintf(f, "gpu_test_mode=%d\n",          S->gpus_mode_sel);
+    fprintf(f, "gpu_test_res=%d\n",           S->gpus_res_sel);
+    fprintf(f, "gpu_test_duration=%d\n",      S->gpus_dur_sel);
+    fprintf(f, "gpu_test_custom_min=%d\n",    S->gpus_custom_min);
+    fprintf(f, "gpu_test_stop_on_error=%d\n", S->gpus_stop_on_error ? 1 : 0);
+    fprintf(f, "gpu_test_temp_stop=%d\n",     S->gpus_temp_stop ? 1 : 0);
+    fprintf(f, "gpu_test_temp_limit=%d\n",    S->gpus_temp_sel);
     fclose(f);
 }

@@ -10,6 +10,31 @@ static int g_nvd_index = 0;
 
 void nvd_set_active_gpu(int index) { g_nvd_index = (index < 0) ? 0 : index; }
 
+/* Every NVIDIA GPU NVAPI knows: the WDDM ones from EnumPhysicalGPUs, then
+   those in TCC (compute) mode, which EnumPhysicalGPUs leaves out. The order
+   is stable, so the index set by nvd_set_active_gpu keeps naming the same
+   card. NVAPI must be initialized. */
+static NvU32 nvd_enum_all(NvPhysicalGpuHandle gpus[NVAPI_MAX_PHYSICAL_GPUS]) {
+  NvU32 count = 0;
+  if (pNvAPI_EnumPhysicalGPUs(gpus, &count) != NVAPI_OK)
+    count = 0;
+
+  if (pNvAPI_EnumTCCPhysicalGPUs && count < NVAPI_MAX_PHYSICAL_GPUS) {
+    NvPhysicalGpuHandle tcc[NVAPI_MAX_PHYSICAL_GPUS] = {0};
+    NvU32 ntcc = 0;
+    if (pNvAPI_EnumTCCPhysicalGPUs(tcc, &ntcc) == NVAPI_OK) {
+      for (NvU32 i = 0; i < ntcc && count < NVAPI_MAX_PHYSICAL_GPUS; i++) {
+        int dup = 0;
+        for (NvU32 j = 0; j < count; j++)
+          if (gpus[j] == tcc[i]) dup = 1;
+        if (!dup)
+          gpus[count++] = tcc[i];
+      }
+    }
+  }
+  return count;
+}
+
 int get_nvd_gpu_count(void) {
   if (!nvapi_dyn_load())
     return 0;
@@ -20,9 +45,7 @@ int get_nvd_gpu_count(void) {
   }
 
   NvPhysicalGpuHandle gpus[NVAPI_MAX_PHYSICAL_GPUS] = {0};
-  NvU32 count = 0;
-  if (pNvAPI_EnumPhysicalGPUs(gpus, &count) != NVAPI_OK)
-    count = 0;
+  NvU32 count = nvd_enum_all(gpus);
 
   pNvAPI_Unload();
   nvapi_dyn_unload();
@@ -42,9 +65,9 @@ static int nvd_init_active_gpu(NvPhysicalGpuHandle *out_gpu) {
   }
 
   NvPhysicalGpuHandle gpus[NVAPI_MAX_PHYSICAL_GPUS] = {0};
-  NvU32 count = 0;
+  NvU32 count = nvd_enum_all(gpus);
 
-  if (pNvAPI_EnumPhysicalGPUs(gpus, &count) != NVAPI_OK || count == 0) {
+  if (count == 0) {
     pNvAPI_Unload();
     nvapi_dyn_unload();
     return 0;
@@ -751,5 +774,30 @@ int get_nvd_gpu_vram_snapshot(unsigned *out_used_mb, unsigned *out_total_mb,
   }
 
   nvd_shutdown();
+  return 1;
+}
+
+/* GPU load (graphics / compute domain) as the driver measures it over the
+   last second. Windows' "GPU Engine" counters under-report long draws
+   (a stress test at 100 % read as 20-35 %). */
+int get_nvd_gpu_load(double *out_percent) {
+  if (!out_percent)
+    return 0;
+  *out_percent = 0.0;
+  if (!pNvAPI_GPU_GetDynamicPstatesInfoEx)
+    return 0;
+
+  NvPhysicalGpuHandle gpu;
+  if (!nvd_init_active_gpu(&gpu))
+    return 0;
+
+  NV_GPU_DYNAMIC_PSTATES_INFO_EX info;
+  memset(&info, 0, sizeof(info));
+  info.version = NV_GPU_DYNAMIC_PSTATES_INFO_EX_VER;
+  NvAPI_Status st = pNvAPI_GPU_GetDynamicPstatesInfoEx(gpu, &info);
+  nvd_shutdown();
+  if (st != NVAPI_OK || !info.utilization[0].bIsPresent)
+    return 0;
+  *out_percent = (double)(info.utilization[0].percentage > 100 ? 100 : info.utilization[0].percentage);
   return 1;
 }

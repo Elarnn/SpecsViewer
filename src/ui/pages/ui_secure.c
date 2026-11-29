@@ -9,8 +9,12 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
+#include <commdlg.h>
+#include <shellapi.h>
 #include <stdio.h>
 #include <string.h>
+
+#include "app_version.h"
 
 #ifndef SCAN_IDLE
 #define SCAN_IDLE 0
@@ -68,6 +72,16 @@ static void progress_colored(struct nk_context *ctx, nk_size *value,
   ctx->style.progress.cursor_active = old_act;
 }
 
+/* Hardware fingerprint (Generate / Compare) is DISABLED: removed from the
+   page, the code is kept. In its current form it compares whole sections by
+   hash, so every Windows update or security setting change reads as a
+   mismatch, it does not say what changed, and the JSON file is not signed.
+   Planned replacement: "save report / compare with report" with a per-field
+   diff (see core/security/hardware_fingerprint). Set to 1 to bring the
+   buttons back. */
+#define SECURE_PAGE_FINGERPRINT 0
+
+#if SECURE_PAGE_FINGERPRINT
 /* Live hardware snapshot + security results of the last scan (for the
    fingerprint, which covers both). */
 static void build_fingerprint_snapshot(struct AppState *A, Snapshot *out) {
@@ -76,6 +90,7 @@ static void build_fingerprint_snapshot(struct AppState *A, Snapshot *out) {
   out->data.sec = A->sec_snap.data.sec;
   LeaveCriticalSection(&A->scan_cs);
 }
+#endif /* SECURE_PAGE_FINGERPRINT */
 
 /* -------------------- scan worker (3rd thread) -------------------- */
 
@@ -129,6 +144,11 @@ static DWORD WINAPI scan_thread_proc(LPVOID param) {
   // CPU vulnerabilities (speculative execution) and their mitigations
   CpuVulnInfo vuln;
   cpu_vuln_query(&vuln);
+  InterlockedExchange(&A->scan_progress, 550);
+
+  // firmware & TPM (BIOS age, microcode, Secure Boot certificates, TPM)
+  FwInfo fw;
+  fw_query(&fw, tmp.data.sec.vbs);
   InterlockedExchange(&A->scan_progress, 600);
 
   // Windows protection (antivirus, firewall, UAC, updates, ...)
@@ -146,6 +166,7 @@ static DWORD WINAPI scan_thread_proc(LPVOID param) {
   A->sec_snap = tmp;
   A->sec_vuln = vuln;
   A->sec_win  = win;
+  A->sec_fw   = fw;
   A->sec_ready = 1;
   LeaveCriticalSection(&A->scan_cs);
 
@@ -308,6 +329,32 @@ static const SecTip k_win_tip[WINP_COUNT] = {
     "Installation Assistant from microsoft.com.", 0 },
   { "Monthly Windows updates close security holes, often ones attackers already use.",
     "Settings > Windows Update > Check for updates, then restart when asked.", 0 },
+};
+
+static const SecTip k_fw_tip[FW_COUNT] = {
+  { "BIOS updates fix firmware security holes and bring new CPU microcode. An old BIOS may "
+    "still be the newest one for an older machine.",
+    "Check the support page of your laptop or motherboard maker for a newer BIOS and install "
+    "it with their tool (keep the laptop on the charger).", 0 },
+  { "Microcode is the CPU's own firmware; updates fix CPU bugs and vulnerabilities. It is "
+    "loaded by the BIOS and can be replaced by a newer one from Windows Update.",
+    "Install BIOS and Windows updates.", 0 },
+  { "Hardware virtualization (Intel VT-x / AMD SVM). Windows needs it for virtualization-based "
+    "security, Memory integrity, Windows Sandbox and virtual machines.",
+    "Enable \"Intel Virtualization Technology\" or \"SVM Mode\" in the firmware setup "
+    "(Advanced or CPU configuration).", 1 },
+  { "Secure Boot trusts Microsoft certificates stored in the firmware. The 2011 ones expired in "
+    "June to October 2026: without the 2023 certificates the PC no longer receives Secure Boot "
+    "security fixes, and newer boot media may not start.",
+    "Install the latest Windows updates, which deploy the 2023 certificates, and a current "
+    "BIOS. Windows needs a supported version (see Windows version) to get them.", 0 },
+  { "The TPM chip in use. A firmware TPM (Intel PTT, AMD fTPM) runs inside the CPU or chipset, "
+    "a discrete one is a separate chip. Both are fine for Windows 11.",
+    "Turn the TPM on in the firmware setup if it is missing: Intel PTT or AMD fTPM.", 1 },
+  { "Firmware of the TPM. Old Infineon TPM firmware creates weak RSA keys (ROCA, "
+    "CVE-2017-15361).",
+    "Install the TPM firmware update from the device maker, then clear the TPM in Windows "
+    "Security > Device security > Security processor details.", 0 },
 };
 
 /* hardware scan results -> checks */
@@ -541,8 +588,8 @@ static void draw_list(struct nk_context *ctx, const SecList *l, float tw, int ue
 
 /* -------------------- UI drawing -------------------- */
 
-static int g_hw_collapsed = 0, g_cpu_collapsed = 0, g_win_collapsed = 0;
-static int g_hw_open = -1, g_cpu_open = -1, g_win_open = -1;
+static int g_hw_collapsed = 0, g_fw_collapsed = 0, g_cpu_collapsed = 0, g_win_collapsed = 0;
+static int g_hw_open = -1, g_fw_open = -1, g_cpu_open = -1, g_win_open = -1;
 
 static void draw_rating(struct nk_context *ctx, struct AppState *A) {
   Snapshot snap;
@@ -573,6 +620,115 @@ static void draw_rating(struct nk_context *ctx, struct AppState *A) {
     progress_colored(ctx, &p, 1000, bar);
   }
   nk_layout_row_end(ctx);
+
+  /* what lowered it: the three biggest losses */
+  SecRatingLoss loss[16];
+  const int nl = sec_rating_losses(&snap, loss, 16);
+  if (nl > 0) {
+    char line[256] = "Lowered by: ";
+    const int show = nl < 3 ? nl : 3;
+    for (int i = 0; i < show; i++) {
+      size_t l = strlen(line);
+      snprintf(line + l, sizeof(line) - l, "%s%s -%d%%%s", i ? ", " : "", loss[i].name,
+               loss[i].points, loss[i].unknown ? " (unknown)" : "");
+    }
+    if (nl > show) {
+      size_t l = strlen(line);
+      snprintf(line + l, sizeof(line) - l, " and %d more", nl - show);
+    }
+    nk_layout_row_dynamic(ctx, 18, 1);
+    nk_label(ctx, line, NK_TEXT_LEFT);
+  }
+}
+
+/* -------------------- report -------------------- */
+
+static const char *report_tag(SecState s) {
+  switch (s) {
+  case SECST_OK:   return "OK  ";
+  case SECST_WARN: return "WARN";
+  case SECST_BAD:  return "FAIL";
+  case SECST_INFO: return "INFO";
+  default:         return " ?  ";
+  }
+}
+
+static void report_list(FILE *f, const char *title, const SecList *l) {
+  fprintf(f, "\n%s\n", title);
+  for (size_t i = 0; i < strlen(title); i++) fputc('-', f);
+  fputc('\n', f);
+  for (int i = 0; i < l->n; i++) {
+    const SecCheck *c = &l->items[i];
+    char name[96];
+    if (l->subs && l->subs[i])
+      snprintf(name, sizeof(name), "%s (%s)", l->names[i], l->subs[i]);
+    else
+      snprintf(name, sizeof(name), "%s", l->names[i]);
+    fprintf(f, "  [%s] %-44s %s\n", report_tag(c->state), name, c->value);
+    if (c->state == SECST_WARN || c->state == SECST_BAD)
+      fprintf(f, "         How to fix: %s\n", l->tips[i].fix);
+  }
+}
+
+/* Plain-text report of the last scan, for support requests and forums. */
+static void save_report(struct AppState *A, const SecList *const *lists,
+                        const char *const *titles, int nlists) {
+  SYSTEMTIME t;
+  GetLocalTime(&t);
+  char path[MAX_PATH];
+  snprintf(path, sizeof(path), "SpecsViewer-security-%04u-%02u-%02u.txt", t.wYear, t.wMonth,
+           t.wDay);
+
+  OPENFILENAMEA ofn;
+  memset(&ofn, 0, sizeof(ofn));
+  ofn.lStructSize = sizeof(ofn);
+  ofn.hwndOwner   = GetActiveWindow();
+  ofn.lpstrFilter = "Text files (*.txt)\0*.txt\0All files (*.*)\0*.*\0";
+  ofn.lpstrFile   = path;
+  ofn.nMaxFile    = sizeof(path);
+  ofn.lpstrDefExt = "txt";
+  ofn.Flags       = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+  if (!GetSaveFileNameA(&ofn))
+    return;
+
+  FILE *f = fopen(path, "w");
+  if (!f) {
+    MessageBoxA(ofn.hwndOwner, "Could not write the file.", "Save report", MB_ICONERROR);
+    return;
+  }
+
+  Snapshot snap;
+  EnterCriticalSection(&A->scan_cs);
+  snap = A->sec_snap;
+  LeaveCriticalSection(&A->scan_cs);
+  const SystemData *d = &A->snap.data; /* live hardware info */
+
+  fprintf(f, "SpecsViewer %s security report\n", SPECSVIEWER_VERSION);
+  fprintf(f, "Created: %04u-%02u-%02u %02u:%02u\n", t.wYear, t.wMonth, t.wDay, t.wHour,
+          t.wMinute);
+
+  fprintf(f, "\nSystem\n------\n");
+  fprintf(f, "  CPU:    %s\n", d->cpu.model);
+  fprintf(f, "  GPU:    %s\n", d->gpu.name[0] ? d->gpu.name : "-");
+  fprintf(f, "  RAM:    %.1f GB %s %d MHz\n", (double)d->ram.total_mb / 1024.0, d->ram.type,
+          d->ram.mhz);
+  fprintf(f, "  Board:  %s %s\n", d->board.board_vendor, d->board.board_product);
+  fprintf(f, "  BIOS:   %s %s\n", d->board.bios_vendor, d->board.bios_version);
+  fprintf(f, "  OS:     %s %s (build %s)\n", d->os.os_name, d->os.os_display_ver, d->os.os_build);
+
+  SecRating rr = sec_rating_compute(&snap);
+  fprintf(f, "\nHardware protection rating: %s %d%%\n", rr.label, rr.score);
+  SecRatingLoss loss[16];
+  const int nl = sec_rating_losses(&snap, loss, 16);
+  for (int i = 0; i < nl; i++)
+    fprintf(f, "  -%d%%  %s%s\n", loss[i].points, loss[i].name,
+            loss[i].unknown ? " (unknown)" : "");
+
+  for (int i = 0; i < nlists; i++)
+    report_list(f, titles[i], lists[i]);
+  fclose(f);
+
+  MessageBoxA(ofn.hwndOwner, "The report was saved.", "Save report", MB_ICONINFORMATION);
 }
 
 /* one line: "3 problems, 2 warnings" over all lists */
@@ -641,10 +797,12 @@ void ui_page_secure(struct nk_context *ctx, const struct AppState *S) {
   SecurityInfo sec;
   CpuVulnInfo vuln;
   WinProtInfo win;
+  FwInfo fw;
   EnterCriticalSection(&A->scan_cs);
   sec  = A->sec_snap.data.sec;
   vuln = A->sec_vuln;
   win  = A->sec_win;
+  fw   = A->sec_fw;
   LeaveCriticalSection(&A->scan_cs);
 
   SecCheck hw[HW_COUNT];
@@ -652,10 +810,13 @@ void ui_page_secure(struct nk_context *ctx, const struct AppState *S) {
   const int uefi_ok = sec.uefi_mode == 1; /* "restart into UEFI" needs UEFI boot */
 
   const char *cpu_names[CVULN_COUNT], *cpu_cves[CVULN_COUNT], *win_names[WINP_COUNT];
+  const char *fw_names[FW_COUNT];
   for (int i = 0; i < CVULN_COUNT; i++) { cpu_names[i] = cpu_vuln_name(i); cpu_cves[i] = cpu_vuln_cve(i); }
   for (int i = 0; i < WINP_COUNT; i++) win_names[i] = winprot_name(i);
+  for (int i = 0; i < FW_COUNT; i++) fw_names[i] = fw_name(i);
 
   const SecList hw_list  = { HW_COUNT,    k_hw_name,  NULL,     hw,        k_hw_tip,  &g_hw_open };
+  const SecList fw_list  = { FW_COUNT,    fw_names,   NULL,     fw.item,   k_fw_tip,  &g_fw_open };
   const SecList cpu_list = { CVULN_COUNT, cpu_names,  cpu_cves, vuln.item, k_cpu_tip, &g_cpu_open };
   const SecList win_list = { WINP_COUNT,  win_names,  NULL,     win.item,  k_win_tip, &g_win_open };
 
@@ -672,10 +833,28 @@ void ui_page_secure(struct nk_context *ctx, const struct AppState *S) {
   /* ── summary: rating, problem count, rescan ── */
   draw_rating(ctx, A);
   {
-    const SecCheck *lists[3] = { hw, vuln.item, win.item };
-    const int counts[3] = { HW_COUNT, CVULN_COUNT, WINP_COUNT };
-    draw_summary(ctx, lists, counts, 3);
+    const SecCheck *lists[4] = { hw, fw.item, vuln.item, win.item };
+    const int counts[4] = { HW_COUNT, FW_COUNT, CVULN_COUNT, WINP_COUNT };
+    draw_summary(ctx, lists, counts, 4);
   }
+#if !SECURE_PAGE_FINGERPRINT
+  nk_layout_row_begin(ctx, NK_DYNAMIC, 26, 4);
+  nk_layout_row_push(ctx, 0.18f);
+  nk_spacer(ctx);
+  nk_layout_row_push(ctx, 0.32f);
+  if (nk_button_label(ctx, "Rescan"))
+    scan_start_async(A);
+  nk_layout_row_push(ctx, 0.32f);
+  if (nk_button_label(ctx, "Save report")) {
+    const SecList *lists[4] = { &hw_list, &fw_list, &cpu_list, &win_list };
+    const char *titles[4] = { "Hardware protection", "Firmware & TPM", "CPU vulnerabilities",
+                              "Windows protection" };
+    save_report(A, lists, titles, 4);
+  }
+  nk_layout_row_push(ctx, 0.18f);
+  nk_spacer(ctx);
+  nk_layout_row_end(ctx);
+#else
   nk_layout_row_begin(ctx, NK_DYNAMIC, 26, 3);
   nk_layout_row_push(ctx, 0.34f);
   if (nk_button_label(ctx, "Rescan"))
@@ -695,12 +874,20 @@ void ui_page_secure(struct nk_context *ctx, const struct AppState *S) {
     A->fp_win_open = 1;
   }
   nk_layout_row_end(ctx);
+#endif /* SECURE_PAGE_FINGERPRINT */
 
   /* ── sections ── */
   UiSection sec_ui;
   if (ui_section_begin(ctx, &sec_ui, "SecHardware", "Hardware protection",
                        list_height(ctx, &hw_list, tw, uefi_ok), &g_hw_collapsed)) {
     draw_list(ctx, &hw_list, tw, uefi_ok);
+    nk_group_end(ctx);
+  }
+  ui_section_end(ctx, &sec_ui);
+
+  if (ui_section_begin(ctx, &sec_ui, "SecFirmware", "Firmware & TPM",
+                       list_height(ctx, &fw_list, tw, uefi_ok), &g_fw_collapsed)) {
+    draw_list(ctx, &fw_list, tw, uefi_ok);
     nk_group_end(ctx);
   }
   ui_section_end(ctx, &sec_ui);

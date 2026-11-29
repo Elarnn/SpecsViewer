@@ -27,7 +27,7 @@ typedef struct {
     int      advanced;     /* 1 = show graph section below text rows */
     int      mon_x, mon_y;
     OvlGraph g_cpu_load;
-    OvlGraph g_gpu_load;
+    OvlGraph g_gpu_load[MAX_GPU_DEVICES]; /* by device index */
     OvlGraph g_ram;
 } OverlayState;
 

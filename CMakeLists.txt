@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(SpecsViewer VERSION 2.2.0 LANGUAGES C)
+project(SpecsViewer VERSION 3.0.0 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -115,7 +115,9 @@ target_link_libraries(specsviewer PRIVATE
     powrprof
     pdh
     dxgi
+    d3d11
     uuid
+    tbs
     wevtapi
     winhttp
     windowscodecs

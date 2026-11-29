@@ -25,7 +25,7 @@ static void poll_cpu(Snapshot *s);
 static void poll_cpu_temp(Snapshot *s);
 static void poll_cpu_voltage(Snapshot *s);
 static void poll_ram(Snapshot *s);
-static void poll_gpu(Snapshot *s);
+static void poll_gpu(Backend *b, Snapshot *s);
 
 /* ------------------------------ Time helpers ----------------------------- */
 #define BACKEND_DEFAULT_FAST_HZ 4.0
@@ -90,7 +90,7 @@ static DWORD WINAPI backend_thread(LPVOID param) {
     poll_cpu_temp(&b->back);
     poll_cpu_voltage(&b->back);
     poll_ram(&b->back);
-    poll_gpu(&b->back);
+    poll_gpu(b, &b->back);
 
     // Slow metrics (rare updates)
     if (slow_accum >= slow_period_ms) {
@@ -194,6 +194,11 @@ void backend_select_gpu(Backend *b, int index) {
   if (!b || index < 0)
     return;
   InterlockedExchange(&b->req_gpu_sel, (long)index);
+}
+
+void backend_poll_all_gpus(Backend *b, int on) {
+  if (b)
+    InterlockedExchange(&b->poll_all_gpus, on ? 1 : 0);
 }
 
 /* --------------------------- Device selection ---------------------------- */
@@ -392,13 +397,39 @@ static void collect_gpus(Backend *b) {
     n++;
   }
 
-  if (n < MAX_GPU_DEVICES) {
-    const int first_basic = n;
-    n += enum_basic_display_adapters(&d->gpus[n], MAX_GPU_DEVICES - n,
-                                     /*skip_nvidia=*/ nv > 0);
-    for (int i = first_basic; i < n; i++) {
-      d->gpus[i].source       = GPU_SRC_BASIC;
-      d->gpus[i].vendor_index = -1;
+  /* Every physical display adapter Windows reports. An NVIDIA one is left
+     out only when it is matched to an NVAPI GPU above (same device and
+     subsystem IDs; identical cards are matched one to one): NVAPI may miss
+     a card (mining / headless boards, compute mode), and such a card still
+     belongs in the list, with basic information. */
+  {
+    GpuInfo pnp[MAX_GPU_DEVICES * 2];
+    const int np = enum_basic_display_adapters(pnp, MAX_GPU_DEVICES * 2, /*skip_nvidia=*/0);
+    int claimed[MAX_GPU_DEVICES] = {0};
+
+    for (int k = 0; k < np && n < MAX_GPU_DEVICES; k++) {
+      GpuInfo *b = &pnp[k];
+      if (b->ven == 0x10DE) {
+        int hit = -1;
+        for (int pass = 0; pass < 2 && hit < 0; pass++)
+          for (int i = 0; i < nv; i++) {
+            const GpuInfo *g = &d->gpus[i];
+            if (claimed[i] || (g->dev & 0xFFFF) != (b->dev & 0xFFFF))
+              continue;
+            if (pass == 0 && g->subsys != b->subsys)
+              continue;
+            hit = i;
+            break;
+          }
+        if (hit >= 0) {
+          claimed[hit] = 1;
+          continue;
+        }
+      }
+      d->gpus[n] = *b;
+      d->gpus[n].source       = GPU_SRC_BASIC;
+      d->gpus[n].vendor_index = -1;
+      n++;
     }
   }
 
@@ -460,8 +491,8 @@ static void poll_cpu_voltage(Snapshot *s) { s->cpu_rt.voltage = cpu_wr0_read_vol
 
 static void poll_ram(Snapshot *s) { s->ram_rt.used_mb = get_ram_used_mb(); }
 
-static void poll_gpu_nvapi(Snapshot *s) {
-  GpuRuntime *rt = &s->gpu_rt;
+static void poll_gpu_nvapi(const GpuInfo *g, GpuRuntime *rt, unsigned int *vram_total) {
+  nvd_set_active_gpu(g->nvapi_index);
 
   if (get_nvd_gpu_core_temp(&rt->clock_temp) && rt->clock_temp > 0)
     rt->avail |= GPU_RT_TEMP;
@@ -478,23 +509,65 @@ static void poll_gpu_nvapi(Snapshot *s) {
         rt->avail |= GPU_RT_MEM_FREQ;
     }
   }
-  if (get_nvd_gpu_vram_snapshot(&rt->vram_used, &s->data.gpu.vram_total, &rt->vram_load))
+  if (get_nvd_gpu_vram_snapshot(&rt->vram_used, vram_total, &rt->vram_load))
     rt->avail |= GPU_RT_VRAM;
+  /* the driver's own load figure; PDH would only be the fallback */
+  if (get_nvd_gpu_load(&rt->core_load))
+    rt->avail |= GPU_RT_LOAD;
 }
 
 /* Vendor library first; the generic D3DKMT / PDH sensors fill whatever it
-   does not report (always the load on NVIDIA: NVAPI has no public call). */
-static void poll_gpu(Snapshot *s) {
-  const GpuInfo *g = &s->data.gpu;
+   does not report. */
+static void poll_one_gpu(const GpuInfo *g, GpuRuntime *rt, unsigned int *vram_total) {
+  memset(rt, 0, sizeof(*rt));
+  switch (g->source) {
+  case GPU_SRC_NVAPI: poll_gpu_nvapi(g, rt, vram_total); break;
+  case GPU_SRC_ADLX:  gpu_amd_poll(g, rt);               break;
+  case GPU_SRC_IGCL:  gpu_intel_poll(g, rt);             break;
+  default:                                               break;
+  }
+  gpu_generic_poll(g, rt);
+}
+
+static int gpu_has_sensors(const GpuInfo *g) {
+  return g->source != GPU_SRC_BASIC || g->has_luid;
+}
+
+int gpu_overlay_list(const SystemData *d, int idx[MAX_GPU_DEVICES]) {
+  const DeviceList *dl = &d->devices;
+  int n = 0;
+  for (int i = 0; i < dl->gpu_count && n < MAX_GPU_DEVICES; i++) {
+    const GpuInfo *g = &dl->gpus[i];
+    if (i != dl->gpu_sel && (g->is_integrated || !gpu_has_sensors(g)))
+      continue;
+    idx[n++] = i;
+  }
+  return n;
+}
+
+static void poll_gpu(Backend *b, Snapshot *s) {
   memset(&s->gpu_rt, 0, sizeof(s->gpu_rt));
+  s->gpus_rt_valid = 0;
   if (s->data.devices.gpu_count <= 0)
     return;
 
-  switch (g->source) {
-  case GPU_SRC_NVAPI: poll_gpu_nvapi(s);           break;
-  case GPU_SRC_ADLX:  gpu_amd_poll(g, &s->gpu_rt);   break;
-  case GPU_SRC_IGCL:  gpu_intel_poll(g, &s->gpu_rt); break;
-  default:                                         break;
+  poll_one_gpu(&s->data.gpu, &s->gpu_rt, &s->data.gpu.vram_total);
+
+  if (!b->poll_all_gpus)
+    return;
+
+  /* the other GPUs the overlay shows (two discrete cards, ...) */
+  int idx[MAX_GPU_DEVICES];
+  const int n = gpu_overlay_list(&s->data, idx);
+  memset(s->gpus_rt, 0, sizeof(s->gpus_rt));
+  s->gpus_rt[s->data.devices.gpu_sel] = s->gpu_rt;
+  for (int k = 0; k < n; k++) {
+    if (idx[k] == s->data.devices.gpu_sel)
+      continue;
+    GpuInfo *g = &s->data.devices.gpus[idx[k]];
+    poll_one_gpu(g, &s->gpus_rt[idx[k]], &g->vram_total);
   }
-  gpu_generic_poll(g, &s->gpu_rt);
+  if (s->data.gpu.is_nvidia)  /* NVAPI calls follow the selected card again */
+    nvd_set_active_gpu(s->data.gpu.nvapi_index);
+  s->gpus_rt_valid = 1;
 }

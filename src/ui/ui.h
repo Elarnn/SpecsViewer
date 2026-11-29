@@ -94,6 +94,13 @@ float ui_section_height(const struct nk_context *ctx, float content_h, int colla
 void  ui_ram_stress_update(struct AppState *S);
 float ui_ram_stress_group_height(const struct nk_context *ctx);
 void  ui_ram_stress_group(struct nk_context *ctx, struct AppState *S);
+/* GPU stress test / benchmark group (GPU section of the Bench page). The
+   update also pushes sensors to the test window and applies the
+   temperature limit, so it runs every frame even when collapsed. */
+void  ui_gpu_stress_update(struct AppState *S);
+float ui_gpu_stress_group_height(const struct nk_context *ctx);
+void  ui_gpu_stress_group(struct nk_context *ctx, struct AppState *S);
+int   ui_gpu_stress_running(const struct AppState *S);
 void ui_window_hardware_fingerprint(struct nk_context *ctx, struct AppState *S, int ww,
                            int wh);
 void ui_window_usermode_warn(struct nk_context *ctx, struct AppState *S, int ww,

@@ -85,6 +85,28 @@ typedef struct WinProtInfo {
   SecCheck item[WINP_COUNT];
 } WinProtInfo;
 
+/* =================================
+            FIRMWARE & TPM
+   ================================= */
+enum FwCheck {
+  FW_BIOS = 0,     /* BIOS version and age                               */
+  FW_MICROCODE,    /* CPU microcode revision (BIOS / Windows loaded)     */
+  FW_VIRT,         /* CPU virtualization enabled in the firmware         */
+  FW_SB_CERTS,     /* Secure Boot 2023 certificates (2011 ones expired)  */
+  FW_TPM,          /* TPM vendor, type and spec revision                 */
+  FW_TPM_FW,       /* TPM firmware version, known vulnerable versions    */
+  FW_COUNT
+};
+
+typedef struct FwInfo {
+  SecCheck item[FW_COUNT];
+} FwInfo;
+
+/* vbs: VBS state from the hardware scan (1/0/-1) — a running hypervisor
+   proves virtualization is enabled. No administrator rights needed. */
+int         fw_query(FwInfo *out, int vbs);
+const char *fw_name(int id);
+
 /* hvci: HVCI state from the hardware scan (1/0/-1); while HVCI runs the
    vulnerable driver blocklist is always enforced. */
 int         winprot_query(WinProtInfo *out, int hvci);
@@ -109,9 +131,20 @@ typedef struct SecRating {
 /* Rating built from the hardware security mechanisms in snap->data.sec. */
 SecRating sec_rating_compute(const Snapshot *snap);
 
+/* What lowers the rating: items that are off (or unknown) with the
+   percentage points each one costs, biggest first. Returns the count. */
+typedef struct SecRatingLoss {
+  const char *name;
+  int points;   /* percentage points of the score */
+  int unknown;  /* 1 = state unknown (counts as half) */
+} SecRatingLoss;
+int sec_rating_losses(const Snapshot *snap, SecRatingLoss *out, int max);
+
 /* =================================
          HARDWARE FINGERPRINT
    ================================= */
+/* Currently unused: the feature is disabled on the Secure page, see the
+   comment at the top of hardware_fingerprint.c. */
 // Save current hardware fingerprint JSON to file selected by user.
 // Returns: 1 saved, 0 canceled, -1 error. Human-readable status -> out.
 int hardware_fingerprint_build(const Snapshot *snap, char *out, size_t out_sz);

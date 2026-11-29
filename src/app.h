@@ -10,6 +10,7 @@
 #include "net/bench_sync.h"
 #include "bench/stability.h"
 #include "bench/ram_stress.h"
+#include "bench/gpu_stress.h"
 #include "core/security/secure.h"
 #include "ui/overlay/overlay.h"
 
@@ -47,10 +48,23 @@ struct AppState {
   char    ram_custom_buf[8];
   nk_bool ram_stop_on_error;
 
+  // ====== GPU stress test / benchmark ======
+  GpuStressState gpus;
+  int     gpus_mode_sel;      /* enum GpuStressMode */
+  int     gpus_res_sel;       /* enum GpuStressRes */
+  int     gpus_dur_sel;       /* index into the duration presets */
+  int     gpus_custom_min;
+  char    gpus_custom_buf[8];
+  nk_bool gpus_stop_on_error;
+  nk_bool gpus_temp_stop;     /* stop at the temperature limit */
+  int     gpus_temp_sel;      /* index into the temperature limits */
+  int     gpus_started_sel;   /* GPU index the running test uses */
+
   // ====== Результаты Security Scan (аппаратные механизмы защиты) ======
   Snapshot sec_snap; // data.sec заполнен сканом
   CpuVulnInfo sec_vuln; // CPU vulnerabilities, filled by the scan (scan_cs)
   WinProtInfo sec_win;  // Windows protection, filled by the scan (scan_cs)
+  FwInfo sec_fw;        // firmware & TPM, filled by the scan (scan_cs)
   int sec_ready;     // 1 когда результаты скана готовы
   int fp_win_open;
   int usermode_warn_open;

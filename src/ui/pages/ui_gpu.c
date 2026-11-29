@@ -104,6 +104,25 @@ void ui_page_gpu(struct nk_context *ctx, struct AppState *S) {
     else
       nk_label_val(ctx, g->name[0] ? g->name : "-", NK_TEXT_CENTERED, vc);
 
+    /* chip right under the name: architecture, die, process node */
+    if (g->source != GPU_SRC_BASIC) {
+      nk_layout_row_template_begin(ctx, 26);
+      nk_layout_row_template_push_dynamic(ctx);
+      nk_layout_row_template_push_static(ctx, 70);
+      nk_layout_row_template_push_dynamic(ctx);
+      nk_layout_row_template_push_static(ctx, 95);
+      nk_layout_row_template_push_static(ctx, 150);
+      nk_layout_row_template_push_dynamic(ctx);
+      nk_layout_row_template_end(ctx);
+
+      nk_label(ctx, "Architecture:", NK_TEXT_RIGHT);
+      nk_label_val(ctx, g->arch[0] ? g->arch : "-", NK_TEXT_LEFT, vc);
+      nk_label(ctx, "Die:", NK_TEXT_RIGHT);
+      nk_label_val(ctx, g->die[0] ? g->die : "-", NK_TEXT_LEFT, vc);
+      nk_label(ctx, "Process node:", NK_TEXT_RIGHT);
+      nk_label_val(ctx, g->process_node[0] ? g->process_node : "-", NK_TEXT_LEFT, vc);
+    }
+
     nk_layout_row_template_begin(ctx, 26);
     nk_layout_row_template_push_static(ctx, 140);
     nk_layout_row_template_push_dynamic(ctx);
@@ -231,15 +250,8 @@ void ui_page_gpu(struct nk_context *ctx, struct AppState *S) {
       nk_label_val(ctx, g->drv_version[0] ? g->drv_version : "-", NK_TEXT_LEFT, vc);
       nk_label(ctx, "Driver date:", NK_TEXT_RIGHT);
       nk_label_val(ctx, g->drv_date[0] ? g->drv_date : "-", NK_TEXT_LEFT, vc);
-      nk_spacing(ctx, 1);
-      nk_spacing(ctx, 1);
-
-      nk_label(ctx, "Architecture:", NK_TEXT_RIGHT);
-      nk_label_val(ctx, g->arch[0] ? g->arch : "-", NK_TEXT_LEFT, vc);
-      nk_label(ctx, "Die:", NK_TEXT_RIGHT);
-      nk_label_val(ctx, g->die[0] ? g->die : "-", NK_TEXT_LEFT, vc);
-      nk_label(ctx, "Process node:", NK_TEXT_RIGHT);
-      nk_label_val(ctx, g->process_node[0] ? g->process_node : "-", NK_TEXT_LEFT, vc);
+      /* no trailing nk_spacing: completing the row would allocate an empty
+         one before the features */
 
       /* feature flags are derived from NVIDIA product names only */
       if (g->is_nvidia) {

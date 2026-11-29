@@ -12,6 +12,8 @@ NvAPI_Status(__cdecl *pNvAPI_Initialize)(void) = NULL;
 NvAPI_Status(__cdecl *pNvAPI_Unload)(void) = NULL;
 NvAPI_Status(__cdecl *pNvAPI_EnumPhysicalGPUs)(
     NvPhysicalGpuHandle[NVAPI_MAX_PHYSICAL_GPUS], NvU32 *) = NULL;
+NvAPI_Status(__cdecl *pNvAPI_EnumTCCPhysicalGPUs)(
+    NvPhysicalGpuHandle[NVAPI_MAX_PHYSICAL_GPUS], NvU32 *) = NULL;
 NvAPI_Status(__cdecl *pNvAPI_GPU_GetFullName)(NvPhysicalGpuHandle,
                                               NvAPI_ShortString) = NULL;
 NvAPI_Status(__cdecl *pNvAPI_GetErrorMessage)(NvAPI_Status,
@@ -33,11 +35,14 @@ NvAPI_Status(__cdecl *pNvAPI_GPU_GetArchInfo)(
     NvPhysicalGpuHandle, NV_GPU_ARCH_INFO *) = NULL;
 NvAPI_Status(__cdecl *pNvAPI_SYS_GetDisplayDriverInfo)(
     NV_DISPLAY_DRIVER_INFO *) = NULL;
+NvAPI_Status(__cdecl *pNvAPI_GPU_GetDynamicPstatesInfoEx)(
+    NvPhysicalGpuHandle, NV_GPU_DYNAMIC_PSTATES_INFO_EX *) = NULL;
 
 /* NVAPI interface IDs */
 #define ID_NvAPI_Initialize 0x0150E828u
 #define ID_NvAPI_Unload 0xD22BDD7Eu
 #define ID_NvAPI_EnumPhysicalGPUs 0xE5AC921Fu
+#define ID_NvAPI_EnumTCCPhysicalGPUs 0xD9930B07u
 #define ID_NvAPI_GPU_GetFullName 0xCEEE8E9Fu
 #define ID_NvAPI_GetErrorMessage 0x6C2D048Cu
 #define ID_NvAPI_GPU_GetMemoryInfo 0x07F9B368u
@@ -48,6 +53,7 @@ NvAPI_Status(__cdecl *pNvAPI_SYS_GetDisplayDriverInfo)(
 #define ID_NvAPI_GPU_GetThermalSettings 0xE3640A56u
 #define ID_NvAPI_GPU_GetArchInfo        0xD8265D24u
 #define ID_NvAPI_SYS_GetDisplayDriverInfo 0x721FACEBu
+#define ID_NvAPI_GPU_GetDynamicPstatesInfoEx 0x60DED2EDu
 
 int nvapi_dyn_load(void) {
   g_nvapi = LoadLibraryA("nvapi64.dll");
@@ -63,6 +69,9 @@ int nvapi_dyn_load(void) {
   pNvAPI_Initialize = g_qi(ID_NvAPI_Initialize);
   pNvAPI_Unload = g_qi(ID_NvAPI_Unload);
   pNvAPI_EnumPhysicalGPUs = g_qi(ID_NvAPI_EnumPhysicalGPUs);
+  /* optional: GPUs in TCC (compute) mode are not in EnumPhysicalGPUs */
+  pNvAPI_EnumTCCPhysicalGPUs = (NvAPI_Status(__cdecl *)(
+      NvPhysicalGpuHandle[NVAPI_MAX_PHYSICAL_GPUS], NvU32 *))qi(ID_NvAPI_EnumTCCPhysicalGPUs);
   pNvAPI_GPU_GetFullName = g_qi(ID_NvAPI_GPU_GetFullName);
   pNvAPI_GetErrorMessage = (NvAPI_Status(__cdecl *)(
       NvAPI_Status, NvAPI_ShortString))qi(ID_NvAPI_GetErrorMessage);
@@ -87,6 +96,9 @@ int nvapi_dyn_load(void) {
       NvPhysicalGpuHandle, NV_GPU_ARCH_INFO *))qi(ID_NvAPI_GPU_GetArchInfo);
   pNvAPI_SYS_GetDisplayDriverInfo = (NvAPI_Status(__cdecl *)(
       NV_DISPLAY_DRIVER_INFO *))qi(ID_NvAPI_SYS_GetDisplayDriverInfo);
+  /* optional: GPU load as the driver measures it */
+  pNvAPI_GPU_GetDynamicPstatesInfoEx = (NvAPI_Status(__cdecl *)(
+      NvPhysicalGpuHandle, NV_GPU_DYNAMIC_PSTATES_INFO_EX *))qi(ID_NvAPI_GPU_GetDynamicPstatesInfoEx);
 
   return pNvAPI_Initialize && pNvAPI_Unload && pNvAPI_EnumPhysicalGPUs &&
          pNvAPI_GPU_GetFullName && pNvAPI_GetErrorMessage &&

@@ -15,18 +15,22 @@
 #define ROW_GAP       6
 #define V_PAD        12
 #define H_PAD        14
-#define COL_LABEL    80
-#define COL_VALUE   230
-#define COL_TEMP    110
-#define OVL_W       (H_PAD + COL_LABEL + COL_VALUE + COL_TEMP + H_PAD)
+#define COL_GAP      22   /* space after the label and after the value column */
+#define OUTLINE       2   /* dark text outline, px: readable on any background */
+#define INIT_W      460   /* first window size, replaced by the measured one */
 
 /* graph section */
-#define GR_LABEL_W   70
-#define GR_VAL_W     70
-#define GR_W        (OVL_W - H_PAD - GR_LABEL_W - GR_VAL_W - H_PAD)
+#define GR_W        240   /* graph width */
+#define GR_GAP_X     12
 #define GR_H         44   /* graph row height */
 #define GR_GAP        5
 #define GR_PAD        8   /* top/bottom padding of graph section */
+
+#define OVL_MAX_ROWS (2 + MAX_GPU_DEVICES)
+
+/* labels: light blue, apart from the green / yellow / red of the values */
+#define COL_LABEL_TXT RGB(110, 200, 255)
+#define COL_OUTLINE   RGB(12, 12, 12) /* not 0: black pixels stay transparent */
 
 /* ── helpers ──────────────────────────────────────────────────────────── */
 
@@ -90,9 +94,21 @@ static void graph_push(OvlGraph *g, float value) {
     }
 }
 
+/* text with a dark outline: stays readable on light and dark backgrounds */
 static void wdraw(HDC hdc, int x, int y, const WCHAR *s, COLORREF c) {
+    const int n = (int)wcslen(s);
+    SetTextColor(hdc, COL_OUTLINE);
+    for (int dy = -OUTLINE; dy <= OUTLINE; dy += OUTLINE)
+        for (int dx = -OUTLINE; dx <= OUTLINE; dx += OUTLINE)
+            if (dx || dy) TextOutW(hdc, x + dx, y + dy, s, n);
     SetTextColor(hdc, c);
-    TextOutW(hdc, x, y, s, (int)wcslen(s));
+    TextOutW(hdc, x, y, s, n);
+}
+
+static int text_w(HDC hdc, const WCHAR *s) {
+    SIZE sz = {0, 0};
+    GetTextExtentPoint32W(hdc, s, (int)wcslen(s), &sz);
+    return sz.cx;
 }
 
 static void draw_graph(OverlayState *o, int x, int y, int w, int h,
@@ -146,14 +162,14 @@ void overlay_init(OverlayState *o, struct GLFWwindow *share) {
         WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST |
         WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
         "SpecsOvl", "", WS_POPUP,
-        o->mon_x + OVL_MARGIN, o->mon_y + OVL_MARGIN, OVL_W, init_h,
+        o->mon_x + OVL_MARGIN, o->mon_y + OVL_MARGIN, INIT_W, init_h,
         NULL, NULL, GetModuleHandleA(NULL), NULL
     );
     if (!o->hwnd) return;
 
     o->hdc_screen = GetDC(NULL);
     o->hdc_mem    = CreateCompatibleDC(o->hdc_screen);
-    rebuild_dib(o, OVL_W, init_h);
+    rebuild_dib(o, INIT_W, init_h);
 
     o->hfont = CreateFontA(
         -FONT_H, 0, 0, 0, FW_NORMAL,
@@ -183,6 +199,17 @@ void overlay_hide(OverlayState *o) {
     o->visible = 0;
 }
 
+/* one text row: label, value (coloured), optional temperature */
+typedef struct OvlRow {
+    WCHAR    label[8];
+    WCHAR    value[32];
+    COLORREF value_c;
+    WCHAR    temp[16];          /* "" = none */
+    COLORREF temp_c;
+    double   graph_v;           /* load for the graph row, % */
+    OvlGraph *graph;
+} OvlRow;
+
 void overlay_frame(OverlayState *o, const Snapshot *snap, struct GLFWwindow *main_win) {
     (void)main_win;
     if (!o->hwnd || !o->pbits || !o->visible) return;
@@ -191,25 +218,112 @@ void overlay_frame(OverlayState *o, const Snapshot *snap, struct GLFWwindow *mai
     while (PeekMessageA(&msg, o->hwnd, 0, 0, PM_REMOVE))
         DispatchMessageA(&msg);
 
-    /* a GPU row once any vendor / generic sensor reports load or temperature */
-    int has_gpu = snap->data.gpu.name[0] != '\0' &&
-                  (snap->data.gpu.source != GPU_SRC_BASIC || snap->data.gpu.has_luid);
-    const int gpu_temp_ok = (snap->gpu_rt.avail & GPU_RT_TEMP) != 0;
-    int n_rows  = 2 + (has_gpu ? 1 : 0);
-    int n_graphs = n_rows;
+    /* ── rows: CPU, one per GPU, RAM ───────────────────────────────── */
+    OvlRow rows[OVL_MAX_ROWS];
+    int n_rows = 0;
+    memset(rows, 0, sizeof(rows));
+
+    {
+        OvlRow *r = &rows[n_rows++];
+        wcscpy(r->label, L"CPU");
+        swprintf(r->value, 32, L"%.1f%%", snap->cpu_rt.load);
+        r->value_c = cr_load(snap->cpu_rt.load);
+        if (snap->cpu_rt.cpu_temp >= 0) {
+            swprintf(r->temp, 16, L"%d°C", snap->cpu_rt.cpu_temp);
+            r->temp_c = cr_temp(snap->cpu_rt.cpu_temp);
+        }
+        r->graph_v = snap->cpu_rt.load;
+        r->graph   = &o->g_cpu_load;
+    }
+
+    /* the selected GPU, plus every other discrete GPU while the backend
+       polls them (two discrete cards; a laptop iGPU is left out) */
+    {
+        int idx[MAX_GPU_DEVICES], show[MAX_GPU_DEVICES], ns = 0;
+        const int n = gpu_overlay_list(&snap->data, idx);
+        const int sel_i = snap->data.devices.gpu_sel;
+        const GpuInfo *sel = &snap->data.gpu;
+        const int sel_ok = sel->name[0] && (sel->source != GPU_SRC_BASIC || sel->has_luid);
+        for (int k = 0; k < n; k++) {
+            if (idx[k] == sel_i ? !sel_ok : !snap->gpus_rt_valid)
+                continue; /* others only once the backend polls them */
+            show[ns++] = idx[k];
+        }
+        for (int k = 0; k < ns; k++) {
+            const int gi = show[k];
+            const GpuRuntime *rt = (gi == sel_i) ? &snap->gpu_rt : &snap->gpus_rt[gi];
+            OvlRow *r = &rows[n_rows++];
+            if (ns > 1)
+                swprintf(r->label, 8, L"GPU%d", gi + 1); /* numbering of the GPU list */
+            else
+                wcscpy(r->label, L"GPU");
+            swprintf(r->value, 32, L"%.1f%%", rt->core_load);
+            r->value_c = cr_load(rt->core_load);
+            if (rt->avail & GPU_RT_TEMP) {
+                swprintf(r->temp, 16, L"%d°C", rt->clock_temp);
+                r->temp_c = cr_temp(rt->clock_temp);
+            }
+            r->graph_v = rt->core_load;
+            r->graph   = &o->g_gpu_load[gi];
+        }
+    }
 
     double ram_pct = 0.0;
     if (snap->data.ram.total_mb > 0)
         ram_pct = (double)snap->ram_rt.used_mb * 100.0 / snap->data.ram.total_mb;
+    {
+        OvlRow *r = &rows[n_rows++];
+        wcscpy(r->label, L"RAM");
+        if (snap->data.ram.total_mb > 0) {
+            swprintf(r->value, 32, L"%.1f / %.0f GB", snap->ram_rt.used_mb / 1024.0,
+                     snap->data.ram.total_mb / 1024.0);
+            r->value_c = cr_load(ram_pct);
+        } else {
+            wcscpy(r->value, L"N/A");
+            r->value_c = COL_LABEL_TXT;
+        }
+        r->graph_v = ram_pct;
+        r->graph   = &o->g_ram;
+    }
 
-    graph_push(&o->g_cpu_load, (float)snap->cpu_rt.load);
-    if (has_gpu) graph_push(&o->g_gpu_load, (float)snap->gpu_rt.core_load);
-    graph_push(&o->g_ram, (float)ram_pct);
+    for (int i = 0; i < n_rows; i++)
+        graph_push(rows[i].graph, (float)rows[i].graph_v);
 
-    int need_h = total_h(n_rows, o->advanced, n_graphs);
-    if (need_h != o->height) {
-        rebuild_dib(o, OVL_W, need_h);
-        SetWindowPos(o->hwnd, NULL, 0, 0, OVL_W, need_h,
+    /* ── measure: columns follow the real text width ───────────────── */
+    SetBkMode(o->hdc_mem, TRANSPARENT);
+    SelectObject(o->hdc_mem, o->hfont);
+    int w_label = 0, w_value = text_w(o->hdc_mem, L"100.0%"), w_temp = 0;
+    for (int i = 0; i < n_rows; i++) {
+        int w = text_w(o->hdc_mem, rows[i].label);
+        if (w > w_label) w_label = w;
+        w = text_w(o->hdc_mem, rows[i].value);
+        if (w > w_value) w_value = w;
+        if (rows[i].temp[0]) {
+            w = text_w(o->hdc_mem, L"100°C");
+            if (w > w_temp) w_temp = w;
+        }
+    }
+    const int x_value = H_PAD + w_label + COL_GAP;
+    const int x_temp  = x_value + w_value + COL_GAP;
+    int width = x_temp + w_temp + H_PAD + OUTLINE;
+
+    SelectObject(o->hdc_mem, o->hfont_small);
+    int gw_label = 0;
+    for (int i = 0; i < n_rows; i++) {
+        int w = text_w(o->hdc_mem, rows[i].label);
+        if (w > gw_label) gw_label = w;
+    }
+    const int gx_graph = H_PAD + gw_label + GR_GAP_X;
+    const int gx_value = gx_graph + GR_W + GR_GAP_X;
+    if (o->advanced) {
+        const int gw = gx_value + text_w(o->hdc_mem, L"100%") + H_PAD + OUTLINE;
+        if (gw > width) width = gw;
+    }
+
+    const int need_h = total_h(n_rows, o->advanced, n_rows);
+    if (need_h != o->height || width != o->width) {
+        rebuild_dib(o, width, need_h);
+        SetWindowPos(o->hwnd, NULL, 0, 0, width, need_h,
                      SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     }
 
@@ -217,99 +331,34 @@ void overlay_frame(OverlayState *o, const Snapshot *snap, struct GLFWwindow *mai
 
     /* ── text rows ─────────────────────────────────────────────────── */
     SelectObject(o->hdc_mem, o->hfont);
-    SetBkMode(o->hdc_mem, TRANSPARENT);
-
     TEXTMETRIC tm;
     GetTextMetricsA(o->hdc_mem, &tm);
-    int ty = (ROW_H - tm.tmHeight) / 2;
+    const int ty = (ROW_H - tm.tmHeight) / 2;
 
-    COLORREF gray = RGB(170, 170, 170);
-    WCHAR buf[64];
-    int row = 0;
-
-#define RY(r)  (V_PAD + (r) * (ROW_H + ROW_GAP) + ty)
-#define RX0    H_PAD
-#define RX1    (H_PAD + COL_LABEL)
-#define RX2    (H_PAD + COL_LABEL + COL_VALUE)
-
-    wdraw(o->hdc_mem, RX0, RY(row), L"CPU", gray);
-    swprintf(buf, 64, L"%.1f%%", snap->cpu_rt.load);
-    wdraw(o->hdc_mem, RX1, RY(row), buf, cr_load(snap->cpu_rt.load));
-    if (snap->cpu_rt.cpu_temp >= 0) {
-        swprintf(buf, 64, L"%d°C", snap->cpu_rt.cpu_temp);
-        wdraw(o->hdc_mem, RX2, RY(row), buf, cr_temp(snap->cpu_rt.cpu_temp));
+    for (int i = 0; i < n_rows; i++) {
+        const int y = V_PAD + i * (ROW_H + ROW_GAP) + ty;
+        wdraw(o->hdc_mem, H_PAD, y, rows[i].label, COL_LABEL_TXT);
+        wdraw(o->hdc_mem, x_value, y, rows[i].value, rows[i].value_c);
+        if (rows[i].temp[0])
+            wdraw(o->hdc_mem, x_temp, y, rows[i].temp, rows[i].temp_c);
     }
-    row++;
-
-    if (has_gpu) {
-        wdraw(o->hdc_mem, RX0, RY(row), L"GPU", gray);
-        swprintf(buf, 64, L"%.1f%%", snap->gpu_rt.core_load);
-        wdraw(o->hdc_mem, RX1, RY(row), buf, cr_load(snap->gpu_rt.core_load));
-        if (gpu_temp_ok) {
-            swprintf(buf, 64, L"%d°C", snap->gpu_rt.clock_temp);
-            wdraw(o->hdc_mem, RX2, RY(row), buf, cr_temp(snap->gpu_rt.clock_temp));
-        }
-        row++;
-    }
-
-    wdraw(o->hdc_mem, RX0, RY(row), L"RAM", gray);
-    if (snap->data.ram.total_mb > 0) {
-        swprintf(buf, 64, L"%.1f / %.0f GB",
-                 snap->ram_rt.used_mb   / 1024.0,
-                 snap->data.ram.total_mb / 1024.0);
-        wdraw(o->hdc_mem, RX1, RY(row), buf, cr_load(ram_pct));
-    } else {
-        wdraw(o->hdc_mem, RX1, RY(row), L"N/A", gray);
-    }
-
-#undef RY
-#undef RX0
-#undef RX1
-#undef RX2
 
     /* ── graph section ─────────────────────────────────────────────── */
     if (o->advanced) {
         SelectObject(o->hdc_mem, o->hfont_small);
         GetTextMetricsA(o->hdc_mem, &tm);
-        int sty  = (GR_H - tm.tmHeight) / 2;
-        int base = text_section_h(n_rows) + GR_PAD;
+        const int sty  = (GR_H - tm.tmHeight) / 2;
+        const int base = text_section_h(n_rows) + GR_PAD;
+        WCHAR buf[16];
 
-#define GY(r)  (base + (r) * (GR_H + GR_GAP))
-#define GLX    H_PAD
-#define GGX    (H_PAD + GR_LABEL_W)
-#define GVX    (H_PAD + GR_LABEL_W + GR_W + 4)
-
-        int gr = 0;
-
-        /* CPU load */
-        wdraw(o->hdc_mem, GLX, GY(gr) + sty, L"CPU", gray);
-        draw_graph(o, GGX, GY(gr), GR_W, GR_H,
-                   &o->g_cpu_load, cr_load(snap->cpu_rt.load));
-        swprintf(buf, 64, L"%.0f%%", snap->cpu_rt.load);
-        wdraw(o->hdc_mem, GVX, GY(gr) + sty, buf, cr_load(snap->cpu_rt.load));
-        gr++;
-
-        /* GPU load */
-        if (has_gpu) {
-            wdraw(o->hdc_mem, GLX, GY(gr) + sty, L"GPU", gray);
-            draw_graph(o, GGX, GY(gr), GR_W, GR_H,
-                       &o->g_gpu_load, cr_load(snap->gpu_rt.core_load));
-            swprintf(buf, 64, L"%.0f%%", snap->gpu_rt.core_load);
-            wdraw(o->hdc_mem, GVX, GY(gr) + sty, buf, cr_load(snap->gpu_rt.core_load));
-            gr++;
+        for (int i = 0; i < n_rows; i++) {
+            const int gy = base + i * (GR_H + GR_GAP);
+            const COLORREF c = cr_load(rows[i].graph_v);
+            wdraw(o->hdc_mem, H_PAD, gy + sty, rows[i].label, COL_LABEL_TXT);
+            draw_graph(o, gx_graph, gy, GR_W, GR_H, rows[i].graph, c);
+            swprintf(buf, 16, L"%.0f%%", rows[i].graph_v);
+            wdraw(o->hdc_mem, gx_value, gy + sty, buf, c);
         }
-
-        /* RAM */
-        wdraw(o->hdc_mem, GLX, GY(gr) + sty, L"RAM", gray);
-        draw_graph(o, GGX, GY(gr), GR_W, GR_H,
-                   &o->g_ram, cr_load(ram_pct));
-        swprintf(buf, 64, L"%.0f%%", ram_pct);
-        wdraw(o->hdc_mem, GVX, GY(gr) + sty, buf, cr_load(ram_pct));
-
-#undef GY
-#undef GLX
-#undef GGX
-#undef GVX
     }
 
     /* ── alpha fix-up ──────────────────────────────────────────────── */

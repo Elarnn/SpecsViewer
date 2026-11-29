@@ -1,3 +1,16 @@
+/* hardware_fingerprint.c — NOT USED at the moment.
+   The Generate / Compare fingerprint buttons are disabled on the Secure page
+   (SECURE_PAGE_FINGERPRINT in ui/pages/ui_secure.c); this module is kept and
+   still compiles, but nothing calls it. Known problems to solve before it
+   comes back:
+     - the profile includes OS build / patch level and the security state,
+       so any Windows update or settings change is reported as a mismatch;
+     - Compare only names the mismatching section ("gpu"), not the field and
+       its old / new value;
+     - the JSON is not signed, so a file from someone else proves nothing.
+   Planned: a "save report / compare with report" feature with a per-field
+   diff of the hardware only. */
+
 #include "../secure.h"
 
 #define WIN32_LEAN_AND_MEAN

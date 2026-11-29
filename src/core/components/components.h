@@ -82,6 +82,7 @@ int get_nvd_gpu_core_temp(int *out_temp_c);
 int get_nvd_gpu_mem_temp(int *out_temp_c);
 int get_nvd_gpu_current_core_mem_mhz(unsigned int *out_core_mhz, unsigned int *out_mem_mhz);
 int get_nvd_gpu_vram_snapshot(unsigned *out_used_mb, unsigned *out_total_mb, double *out_percent);
+int get_nvd_gpu_load(double *out_percent); /* driver-measured GPU load, % */
 int get_nvd_gpu_arch_info(char *arch, size_t arch_sz, char *die, size_t die_sz, char *process_node, size_t pn_sz);
 int get_nvd_gpu_vram_bus_bits(const char *die_name, unsigned int *out_bits);
 int get_nvd_gpu_driver_info(char *ver, size_t ver_sz, char *date, size_t date_sz);

@@ -1,14 +1,28 @@
 # SpecsViewer
 
-**SpecsViewer** is a Windows desktop application for viewing detailed PC hardware information, checking platform security settings, running a basic benchmark, and generating a digital fingerprint of the system.
+**SpecsViewer** is a free Windows hardware information and testing tool: it shows detailed CPU, GPU, RAM and motherboard specs with live sensors, benchmarks the CPU and GPU, stress-tests the CPU, RAM and GPU for stability (overclock / undervolt validation) and checks the security of the PC — Secure Boot, TPM, virtualization-based security, CPU vulnerabilities (Spectre, Meltdown, MDS) and Windows protection settings.
 
-The program is focused not only on showing basic specifications, but also on analyzing low-level hardware and security-related data: CPU features, RAM, motherboard, GPU, BIOS/UEFI state, TPM, Secure Boot, benchmark results, and other platform characteristics.
+It is written in **C** (C99) with **GLFW3**, **Nuklear** and **GLAD** for the interface, reads NVIDIA, AMD and Intel GPUs through their driver libraries (**NVAPI**, **ADLX**, **IGCL**) and uses **WinRing0** for low-level hardware access (temperatures, voltages, MSRs).
 
-SpecsViewer is written in **C** using the **C99** standard. The application uses **GLFW3** for window management, **Nuklear** for the graphical user interface, **GLAD** for OpenGL function loading, the **NVIDIA driver/API** for NVIDIA GPU information, and **WinRing0** for low-level hardware access.
+| CPU | GPU |
+|---|---|
+| ![CPU information](resources/screenshots/cpu.png) | ![GPU information](resources/screenshots/gpu.png) |
+| **Benchmark** | **RAM stability test** |
+| ![CPU benchmark](resources/screenshots/benchmark.png) | ![RAM stability test](resources/screenshots/ram-test.png) |
+| **Security check** | **CPU vulnerabilities and Windows protection** |
+| ![Security check with fix instructions](resources/screenshots/security.png) | ![CPU vulnerabilities and Windows protection](resources/screenshots/security-checks.png) |
+
+## Download
+
+Ready builds are on the [Releases](https://github.com/Elarnn/SpecsViewer/releases) page:
+
+- `SpecsViewer.zip` — the program. Unpack it anywhere and start `specsviewer.exe`.
+- `updater.zip` — the updater used by the built-in update check.
+- `WinRing0x64.zip` — the WinRing0 driver files (already included in `SpecsViewer.zip`).
 
 > SpecsViewer uses **WinRing0** for low-level hardware access. It may cause antivirus warnings. I recommend adding the program folder to antivirus exclusions.
 
-> It is also recommended to run SpecsViewer as Administrator for the most complete results. See the instruction below.
+> It is recommended to run SpecsViewer as Administrator for the most complete results — see [Run as administrator](#run-as-administrator).
 
 ---
 
@@ -20,9 +34,9 @@ SpecsViewer collects and displays detailed information about the main PC compone
 
 - CPU model and vendor
 - CPU cores and threads
-- CPU base frequency
+- CPU base and current frequency
 - RAM information
-- Motherboard information
+- Motherboard and BIOS information
 - GPU information
 - General system data
 
@@ -38,21 +52,17 @@ It can show key CPU characteristics such as:
 
 - CPU brand string
 - Core and thread count
-- Supported CPU features
-- Architecture-related capabilities
+- Supported CPU features (instruction sets)
+- Cache sizes and associativity
 - Base frequency and the current effective frequency
-- Core VID (the core voltage requested by the CPU) read via MSR (administrator mode)
+- CPU temperature and Core VID (the core voltage requested by the CPU), read via MSR (administrator mode)
 - Switching between processors on multi-socket systems (click the CPU name, marked with a dropdown arrow)
-
-This makes the CPU section useful not only for normal specification viewing, but also for understanding what technologies are supported by the processor.
 
 ---
 
 ### RAM information
 
-SpecsViewer provides information about installed system memory.
-
-The RAM section is intended to quickly show the memory configuration of the machine and help identify the amount and basic characteristics of installed RAM.
+SpecsViewer shows the amount, type, frequency, module and channel count of the installed memory, the module and DRAM chip manufacturers.
 
 The DRAM voltage configured by the firmware (SMBIOS "Configured Voltage") is shown when the BIOS reports it; on most boards this reflects the value set in BIOS or by the active XMP profile.
 
@@ -68,41 +78,21 @@ This is important because many security mechanisms depend not only on the operat
 
 ### GPU information
 
-SpecsViewer includes GPU detection and displays information about the graphics adapter.
+SpecsViewer reads graphics cards through the vendor driver libraries, loaded at runtime from the installed driver:
 
-At the current stage, detailed GPU information is supported only for **NVIDIA** graphics cards.
+- **NVIDIA** — NVAPI: clocks, memory type, bus width and bandwidth, PCIe width, architecture and die, temperatures.
+- **AMD** — ADLX (Adrenalin driver): memory size and type, PCIe width, load, clocks, temperature, power, fan speed.
+- **Intel** (Arc and integrated Xe) — Intel Graphics Control Library: memory, clocks, temperature, power, fan speed.
 
-This allows the application to include GPU data in the overall hardware overview, but support for AMD and Intel graphics cards may be added later.
+For every adapter, including those the vendor libraries do not support, Windows itself provides the GPU load, the used memory and, where the driver reports them, the temperature and clocks.
 
-When several graphics adapters are present (for example an integrated GPU next to a discrete one), the active adapter can be switched by clicking the adapter name on the GPU page (it is marked with a dropdown arrow). Non-NVIDIA adapters show basic PnP and driver information.
-
----
-
-### Platform security check
-
-SpecsViewer checks important security-related mechanisms and configuration states.
-
-The program can be used to review whether key platform protection features are enabled, disabled, or unavailable.
-
-Examples of analyzed mechanisms:
-
-- TPM state
-- Secure Boot state
-- BIOS/UEFI-related information
-- Virtualization-based security (VBS, HVCI) and CPU protections (NX, SMEP, CET)
-- General platform integrity indicators
-
-The result is presented in a more understandable way than raw system data, making it easier to evaluate the current security state of the PC.
+When several graphics adapters are present (for example an integrated GPU next to a discrete one, or two discrete cards), the active adapter can be switched by clicking the adapter name on the GPU page (it is marked with a dropdown arrow).
 
 ---
 
-### Security / health score
+### Sensors and in-game overlay
 
-The application calculates an overall platform score based on collected information.
-
-This score is not meant to replace professional security auditing, but it gives the user a quick summary of the current system condition.
-
-The score helps to quickly understand whether the system looks properly configured or if some important protection mechanisms may be missing or disabled.
+The **Sensors** page draws live graphs of CPU and GPU load and temperature and RAM usage. **Show overlay** puts a transparent, click-through, always-on-top widget with these metrics in the corner of the screen, on top of games in fullscreen-optimized mode; **Advanced information** adds small load graphs to it.
 
 ---
 
@@ -110,9 +100,7 @@ The score helps to quickly understand whether the system looks properly configur
 
 SpecsViewer includes a benchmark section for testing CPU performance.
 
-The benchmark gives the user a quick way to estimate the current performance state of the machine and compare results after hardware, driver, or configuration changes.
-
-The result can be useful for checking whether the system behaves normally after updates, BIOS changes, driver changes, or hardware replacement.
+The benchmark gives the user a quick way to estimate the current performance state of the machine and compare results after hardware, driver, or configuration changes. Results can be submitted to the server and compared with other CPUs.
 
 **How the score is built (kernel v2, since 2.2):**
 
@@ -129,7 +117,7 @@ Results recorded with the previous kernel (versions before 2.2) are in different
 
 ### CPU stability test
 
-The **Bench** page has a stability test under the benchmark (the page scrolls). It loads every logical processor and checks every result. It is meant for validating an overclock or undervolt: a CPU that is slightly unstable often keeps running but computes wrong values.
+The **Bench** page has a stability test in the **CPU** section, under the benchmark. It loads every logical processor and checks every result. It is meant for validating an overclock or undervolt: a CPU that is slightly unstable often keeps running but computes wrong values.
 
 - One worker thread is pinned to each logical processor, so an error is attributed to a specific thread and physical core (P/E cores are marked on hybrid CPUs).
 - Before the load starts, reference results are computed twice on one thread. During the test every work unit is compared with its reference; any difference is a calculation error.
@@ -138,43 +126,58 @@ The **Bench** page has a stability test under the benchmark (the page scrolls). 
 - WHEA-Logger events from the Windows System log (hardware errors corrected by the CPU) are counted during the run and reported separately.
 - The page shows CPU temperature, Core VID, frequency and load with their extremes during the run; temperature and VID need full mode (administrator).
 
-The benchmark and the stability test cannot run at the same time.
+---
+
+### RAM stability test
+
+The **RAM** section of the **Bench** page stress-tests the memory and catches memory errors — for checking XMP / EXPO profiles, manual timings and memory controller voltages, or a suspected faulty module.
+
+- The test takes 50 to 90% of the free memory and locks it in RAM where Windows allows it, so the page file is not tested instead of the RAM.
+- One worker thread per logical processor writes patterns into 64 MB blocks (far larger than any CPU cache) and reads them back: **Random data**, **Moving inversions**, **Address** (every word holds its own address), **Bit patterns** (checkerboard, walking ones and zeros), **Block copy** (full bandwidth) or **Mixed** (all of them).
+- Every wrong word is logged with its position in the tested memory and the flipped bits; a value that is right when read again is marked as a read error.
+- Durations like the CPU test, optional stop on the first error, WHEA events are counted.
+
+The benchmark, the CPU test and the RAM test cannot run at the same time.
 
 ---
 
-### Digital fingerprint
+### GPU stress test and benchmark
 
-SpecsViewer can generate a digital fingerprint of the current PC configuration.
+The **GPU** section of the **Bench** page loads the graphics card to 100% in its own window, like a classic "power virus" test, and checks that it computes correctly. It runs on the GPU selected on the GPU page (Direct3D 11), so any card of a multi-GPU system can be tested.
 
-The fingerprint is based on selected hardware and platform characteristics. It can be used to detect changes in the system configuration between different launches of the program.
+- The window renders a raymarched, metal-textured Moebius strip off screen at the chosen resolution (720p to 4K) and shows FPS, time, temperature, load, clock and errors on top. Closing the window stops the test; minimizing it keeps the load.
+- **Start stress test**: full load for 5 minutes to 3 hours, a custom time or **Unlimited**.
+- **Run benchmark**: the same scene at 1920x1080 for 60 seconds after a short warm-up; the score is the number of frames rendered.
+- Error detection without lowering the load: between frames a compute shader with integer and floating-point chains is compared with a reference taken at the start (**core errors**); in **Shader + VRAM** mode most of the video memory is filled with a pattern and verified chunk by chunk (**VRAM errors**). A driver reset (TDR) ends the test as a failure.
+- **Stop when the GPU reaches** a temperature (on by default, 90 °C) protects laptops and weak cooling; it works on every page of the program.
 
-This feature is useful for:
-
-- tracking hardware changes;
-- detecting unexpected platform modifications;
-- comparing the current state with a previous state;
-- noticing possible unauthorized or suspicious changes.
-
-If the fingerprint does not match a previously saved state, it does not always mean that the system is compromised. It means that some part of the hardware or platform configuration has changed and should be reviewed.
+The GPU stress test can run together with the CPU and RAM tests for a full-system load; the GPU benchmark runs alone.
 
 ---
 
-## Screenshots
+### Security check
 
-### CPU information
+The **Secure** page scans the PC and shows every check as a coloured row; a click on a row explains what the check means and, when it is not passing, how to fix it. Options that are set in the firmware offer a **Restart into UEFI settings** button.
 
-![CPU information](resources/screenshots/cpu.png)
+- **Hardware protection** — UEFI boot mode, Secure Boot, TPM 2.0, BitLocker, virtualization-based security, Memory integrity (HVCI), kernel stack protection (CET), NX / DEP, SMEP.
+- **Firmware & TPM** — BIOS version and age, CPU microcode revision, virtualization (VT-x / SVM) in the firmware, the Secure Boot 2023 certificates (the 2011 ones expired in 2026), TPM vendor, spec revision and firmware version.
+- **CPU vulnerabilities** — Spectre v1 / v2, Meltdown, Speculative Store Bypass, L1 Terminal Fault, MDS, MMIO Stale Data, Branch History Injection and the state of their Windows mitigations.
+- **Windows protection** — antivirus and virus definitions, firewall, User Account Control, SmartScreen, LSA protection, the vulnerable driver blocklist, Windows version support and the last installed update.
 
-### Security scan
+The **hardware protection rating** summarises the hardware checks and lists what lowers it. **Save report** writes the whole scan, with the fix instructions, to a text file — handy for a support request or a forum post.
 
-![Security scan](resources/screenshots/security.png)
-
-### Benchmark
-
-![Benchmark](resources/screenshots/benchmark.png)
+The rating is not meant to replace professional security auditing, but it gives a quick summary of whether the system looks properly configured.
 
 ---
 
 ### Autoupdate
 
 SpecsViewer also includes an auto-updater. It can check for newer versions of the program, download the latest release, and update the application files, helping users keep SpecsViewer up to date without manually replacing files.
+
+---
+
+## Run as administrator
+
+Without administrator rights SpecsViewer runs in **user-mode**: CPU temperature, Core VID and a few security details (LSA protection, TPM type) are not available. To start it with full access every time, open the properties of `specsviewer.exe`, tick **Run this program as an administrator** on the **Compatibility** tab and press **Apply**:
+
+![Run as administrator](resources/screenshots/instructions.png)

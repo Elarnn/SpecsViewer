@@ -76,12 +76,22 @@ int app_init(struct AppState *S, int w, int h, const char *title) {
     S->ram_custom_min    = 60;
     S->ram_stop_on_error = 1;
 
+    /* GPU test settings (config_load may override them) */
+    S->gpus_mode_sel      = GPUS_MODE_SHADER;
+    S->gpus_res_sel       = GPUS_RES_1080;
+    S->gpus_dur_sel       = 1;
+    S->gpus_custom_min    = 60;
+    S->gpus_stop_on_error = 0;
+    S->gpus_temp_stop     = 1;   /* on by default: the stress test is a power virus */
+    S->gpus_temp_sel      = 3;   /* 90 C */
+
     /* Nuklear: init, fonts, default theme */
     nk_setup_init(S);
     config_load(S); /* override theme and dont_ask from saved config */
     bench_init(&S->bench);
     stab_init(&S->stab);
     ram_init(&S->ram);
+    gpu_stress_init(&S->gpus);
     bench_sync_init(&S->bench_sync);
     S->overlay_enabled = 0;
     overlay_init(&S->overlay, S->window);
@@ -115,7 +125,11 @@ void app_frame(struct AppState *S) {
     glfwPollEvents();
     nk_glfw3_new_frame(&S->nkglfw);
 
+    /* the overlay shows every discrete GPU: poll the other ones only then */
+    backend_poll_all_gpus(&S->backend, S->overlay_enabled && S->overlay.visible);
     backend_read(&S->backend, &S->snap);
+    /* GPU test: sensors for its window and the temperature limit, on every page */
+    ui_gpu_stress_update(S);
     sensors_update_graphs(S);
     ui_frame(S);
 
@@ -146,6 +160,7 @@ void app_shutdown(struct AppState *S) {
     bench_sync_shutdown(&S->bench_sync);
     stab_shutdown(&S->stab);
     ram_shutdown(&S->ram);
+    gpu_stress_shutdown(&S->gpus);
     bench_shutdown(&S->bench);
     backend_stop(&S->backend);
 

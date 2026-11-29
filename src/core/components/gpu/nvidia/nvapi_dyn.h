@@ -18,6 +18,10 @@ extern "C"
     extern NvAPI_Status(__cdecl *pNvAPI_EnumPhysicalGPUs)(
         NvPhysicalGpuHandle[NVAPI_MAX_PHYSICAL_GPUS],
         NvU32 *);
+    /* may be NULL on old drivers */
+    extern NvAPI_Status(__cdecl *pNvAPI_EnumTCCPhysicalGPUs)(
+        NvPhysicalGpuHandle[NVAPI_MAX_PHYSICAL_GPUS],
+        NvU32 *);
 
     extern NvAPI_Status(__cdecl *pNvAPI_GPU_GetFullName)(
         NvPhysicalGpuHandle,
@@ -36,6 +40,8 @@ extern "C"
     extern NvAPI_Status (__cdecl *pNvAPI_GPU_GetThermalSettings)(NvPhysicalGpuHandle hPhysicalGpu, NvU32 sensorIndex, NV_GPU_THERMAL_SETTINGS *pThermalSettings);
     extern NvAPI_Status (__cdecl *pNvAPI_GPU_GetArchInfo)(NvPhysicalGpuHandle hPhysicalGpu, NV_GPU_ARCH_INFO *pGpuArchInfo);
     extern NvAPI_Status (__cdecl *pNvAPI_SYS_GetDisplayDriverInfo)(NV_DISPLAY_DRIVER_INFO *pDriverInfo);
+    /* may be NULL */
+    extern NvAPI_Status (__cdecl *pNvAPI_GPU_GetDynamicPstatesInfoEx)(NvPhysicalGpuHandle hPhysicalGpu, NV_GPU_DYNAMIC_PSTATES_INFO_EX *pInfo);
 
 
 #ifdef __cplusplus

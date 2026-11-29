@@ -1,5 +1,6 @@
 // rating.c — security rating from the hardware protection mechanisms
 #include "secure.h"
+#include <stddef.h>
 #include <string.h>
 
 static int clampi(int v, int lo, int hi) {
@@ -21,6 +22,54 @@ static void hw_add(int v, int w, int *max_w, int *got_x2, int *unknowns) {
   }
 }
 
+/* weights of the rating, shared by the score and its breakdown */
+typedef struct RatingItem {
+  const char *name;
+  int weight;
+  size_t offset; /* into SecurityInfo */
+} RatingItem;
+
+#define RI(n, w, f) { n, w, offsetof(SecurityInfo, f) }
+static const RatingItem k_items[] = {
+  RI("UEFI boot mode", 18, uefi_mode),   RI("Secure Boot", 22, secure_boot),
+  RI("TPM 2.0", 14, tpm20),              RI("BitLocker", 8, bitlocker),
+  RI("VBS", 14, vbs),                    RI("Memory integrity", 18, hvci),
+  RI("NX", 10, nx),                      RI("SMEP", 12, smep),
+  RI("Kernel stack protection", 12, cet),
+};
+#define RATING_ITEMS ((int)(sizeof(k_items) / sizeof(k_items[0])))
+
+static int item_value(const SecurityInfo *s, int i) {
+  return *(const int *)((const char *)s + k_items[i].offset);
+}
+
+int sec_rating_losses(const Snapshot *snap, SecRatingLoss *out, int max) {
+  if (!snap || !out || max <= 0)
+    return 0;
+  int total = 0;
+  for (int i = 0; i < RATING_ITEMS; i++)
+    total += k_items[i].weight;
+
+  int n = 0;
+  for (int i = 0; i < RATING_ITEMS && n < max; i++) {
+    const int v = item_value(&snap->data.sec, i);
+    if (v == 1)
+      continue;
+    /* OFF loses the full weight, UNKNOWN half of it (see hw_add) */
+    const int w2 = (v < 0) ? k_items[i].weight : k_items[i].weight * 2;
+    out[n].name = k_items[i].name;
+    out[n].points = (w2 * 100 + total) / (total * 2);
+    out[n].unknown = v < 0;
+    n++;
+  }
+  /* biggest first */
+  for (int a = 1; a < n; a++)
+    for (int b = a; b > 0 && out[b].points > out[b - 1].points; b--) {
+      SecRatingLoss t = out[b]; out[b] = out[b - 1]; out[b - 1] = t;
+    }
+  return n;
+}
+
 SecRating sec_rating_compute(const Snapshot *snap) {
   SecRating r;
   memset(&r, 0, sizeof(r));
@@ -36,15 +85,9 @@ SecRating sec_rating_compute(const Snapshot *snap) {
   int hw_got_x2 = 0;
   int hw_unknowns = 0;
 
-  hw_add(snap->data.sec.uefi_mode, 18, &hw_max, &hw_got_x2, &hw_unknowns);
-  hw_add(snap->data.sec.secure_boot, 22, &hw_max, &hw_got_x2, &hw_unknowns);
-  hw_add(snap->data.sec.tpm20, 14, &hw_max, &hw_got_x2, &hw_unknowns);
-  hw_add(snap->data.sec.bitlocker, 8, &hw_max, &hw_got_x2, &hw_unknowns);
-  hw_add(snap->data.sec.vbs, 14, &hw_max, &hw_got_x2, &hw_unknowns);
-  hw_add(snap->data.sec.hvci, 18, &hw_max, &hw_got_x2, &hw_unknowns);
-  hw_add(snap->data.sec.nx, 10, &hw_max, &hw_got_x2, &hw_unknowns);
-  hw_add(snap->data.sec.smep, 12, &hw_max, &hw_got_x2, &hw_unknowns);
-  hw_add(snap->data.sec.cet, 12, &hw_max, &hw_got_x2, &hw_unknowns);
+  for (int i = 0; i < RATING_ITEMS; i++)
+    hw_add(item_value(&snap->data.sec, i), k_items[i].weight, &hw_max, &hw_got_x2,
+           &hw_unknowns);
 
   int score = 0;
   if (hw_max > 0)

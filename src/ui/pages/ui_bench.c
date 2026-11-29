@@ -157,6 +157,7 @@ static void bench_draw_reference_rows(struct nk_context *ctx, const struct AppSt
 
 static int g_cpu_section_collapsed = 0;
 static int g_ram_section_collapsed = 0;
+static int g_gpu_section_collapsed = 0;
 
 void ui_page_bench(struct nk_context *ctx, const struct AppState *S) {
   struct AppState *M = (struct AppState *)S;
@@ -196,6 +197,8 @@ void ui_page_bench(struct nk_context *ctx, const struct AppState *S) {
   /* test states (and CPU sensor extremes) are tracked also while collapsed */
   ui_stability_update(M);
   ui_ram_stress_update(M);
+  /* ui_gpu_stress_update runs in app_frame: the temperature limit must work
+     on every page */
 
   /* ── "CPU" section: benchmark + stability test, collapsible ─────────────── */
   const float sy = ctx->style.window.spacing.y;
@@ -280,14 +283,16 @@ void ui_page_bench(struct nk_context *ctx, const struct AppState *S) {
     nk_spacing(ctx, 1);
 
     /* Btn 1: Start benchmark / Stop */
-    /* a stability test (CPU or RAM) owns the CPU */
-    const int stab_busy = (int)M->stab.running || (int)M->ram.running;
+    /* a stability test (CPU or RAM) owns the CPU; a GPU test skews the score */
+    const int gpu_busy  = ui_gpu_stress_running(M);
+    const int stab_busy = (int)M->stab.running || (int)M->ram.running || gpu_busy;
     if (st.running) {
       if (nk_button_label(ctx, "Stop"))
         bench_stop(&M->bench);
     } else if (stab_busy) {
       push_disabled_btn_style(ctx, &saved_style);
-      nk_button_label(ctx, M->ram.running ? "RAM test running" : "Stability busy");
+      nk_button_label(ctx, gpu_busy ? "GPU test running"
+                           : M->ram.running ? "RAM test running" : "Stability busy");
       ctx->style.button = saved_style;
     } else {
       if (nk_button_label(ctx, "Start benchmark")) {
@@ -341,6 +346,15 @@ void ui_page_bench(struct nk_context *ctx, const struct AppState *S) {
     nk_group_end(ctx); /* RAMSection */
   }
   ui_section_end(ctx, &ram_sec);
+
+  /* ── "GPU" section: stress test and benchmark in their own window ───────── */
+  UiSection gpu_sec;
+  if (ui_section_begin(ctx, &gpu_sec, "GPUSection", "GPU",
+                       ui_gpu_stress_group_height(ctx) + sy, &g_gpu_section_collapsed)) {
+    ui_gpu_stress_group(ctx, M);
+    nk_group_end(ctx); /* GPUSection */
+  }
+  ui_section_end(ctx, &gpu_sec);
 
   nk_group_end(ctx);   /* BenchPage */
 }

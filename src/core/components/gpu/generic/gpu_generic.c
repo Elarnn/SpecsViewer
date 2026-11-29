@@ -78,9 +78,12 @@ static PFN_KMT_CLOSE pKmtClose = NULL;
 static PFN_KMT_QAI   pKmtQai   = NULL;
 static int           g_kmt_state = 0; /* 0 = not loaded, 1 = ok, -1 = n/a */
 
-/* cached adapter handle for the adapter being polled */
-static KMT_HANDLE g_kmt_adapter = 0;
-static LUID       g_kmt_luid;
+/* open adapter handles, one per polled adapter (the overlay may poll
+   several GPUs every tick) */
+#define KMT_CACHE 4
+static KMT_HANDLE g_kmt_adapter[KMT_CACHE];
+static LUID       g_kmt_luid[KMT_CACHE];
+static int        g_kmt_next = 0; /* slot reused when the cache is full */
 
 static int kmt_load(void) {
   if (g_kmt_state)
@@ -97,31 +100,46 @@ static int kmt_load(void) {
   return g_kmt_state > 0;
 }
 
-static void kmt_close_adapter(void) {
-  if (g_kmt_adapter && pKmtClose) {
-    KMT_CLOSEADAPTER c = {g_kmt_adapter};
+static void kmt_close_slot(int i) {
+  if (g_kmt_adapter[i] && pKmtClose) {
+    KMT_CLOSEADAPTER c = {g_kmt_adapter[i]};
     pKmtClose(&c);
   }
-  g_kmt_adapter = 0;
+  g_kmt_adapter[i] = 0;
+}
+
+static void kmt_close_adapter(void) {
+  for (int i = 0; i < KMT_CACHE; i++)
+    kmt_close_slot(i);
+  g_kmt_next = 0;
 }
 
 static KMT_HANDLE kmt_adapter_for(const GpuInfo *g) {
   if (!kmt_load())
     return 0;
-  if (g_kmt_adapter && g_kmt_luid.LowPart == g->luid_low &&
-      g_kmt_luid.HighPart == g->luid_high)
-    return g_kmt_adapter;
+  for (int i = 0; i < KMT_CACHE; i++)
+    if (g_kmt_adapter[i] && g_kmt_luid[i].LowPart == g->luid_low &&
+        g_kmt_luid[i].HighPart == g->luid_high)
+      return g_kmt_adapter[i];
 
-  kmt_close_adapter();
+  int slot = -1;
+  for (int i = 0; i < KMT_CACHE && slot < 0; i++)
+    if (!g_kmt_adapter[i]) slot = i;
+  if (slot < 0) {
+    slot = g_kmt_next;
+    g_kmt_next = (g_kmt_next + 1) % KMT_CACHE;
+    kmt_close_slot(slot);
+  }
+
   KMT_OPENADAPTERFROMLUID o;
   memset(&o, 0, sizeof(o));
   o.AdapterLuid.LowPart  = g->luid_low;
   o.AdapterLuid.HighPart = g->luid_high;
   if (pKmtOpen(&o) != 0)
     return 0;
-  g_kmt_adapter = o.hAdapter;
-  g_kmt_luid    = o.AdapterLuid;
-  return g_kmt_adapter;
+  g_kmt_adapter[slot] = o.hAdapter;
+  g_kmt_luid[slot]    = o.AdapterLuid;
+  return g_kmt_adapter[slot];
 }
 
 static void kmt_poll(const GpuInfo *g, GpuRuntime *rt) {
@@ -171,14 +189,19 @@ static PDH_HCOUNTER g_pdh_dedicated = NULL;
 static PDH_HCOUNTER g_pdh_shared = NULL;
 static int          g_pdh_state = 0;   /* 0 = closed, 1 = primed, 2 = ready, -1 = n/a */
 static ULONGLONG    g_pdh_opened_at = 0;
-static double       g_last_load = -1.0; /* held across a re-open */
-static LUID         g_last_load_luid;
+static ULONGLONG    g_pdh_collected_at = 0;
+static int          g_pdh_priming = 0;  /* last collect gave no valid rates */
+
+#define PDH_TICK_MS 100  /* the backend ticks every 250 ms */
+#define HELD_MAX    4
+static struct { LUID luid; double load; int used; } g_held[HELD_MAX];
 
 static void pdh_close(void) {
   if (g_pdh_query)
     PdhCloseQuery(g_pdh_query);
   g_pdh_query = NULL;
   g_pdh_engine = g_pdh_dedicated = g_pdh_shared = NULL;
+  g_pdh_collected_at = 0; /* the next tick collects on the new query */
   if (g_pdh_state > 0)
     g_pdh_state = 0;
 }
@@ -318,17 +341,50 @@ static int pdh_adapter_mem(PDH_HCOUNTER c, LUID luid, double *bytes) {
   return found;
 }
 
-static void pdh_poll(const GpuInfo *g, GpuRuntime *rt) {
-  if (g_pdh_state < 0)
-    return;
+/* last load per adapter, shown while the counters re-prime after a re-open */
+static double *held_load(LUID luid, int create) {
+  for (int i = 0; i < HELD_MAX; i++)
+    if (g_held[i].used && g_held[i].luid.LowPart == luid.LowPart &&
+        g_held[i].luid.HighPart == luid.HighPart)
+      return &g_held[i].load;
+  if (!create)
+    return NULL;
+  for (int i = 0; i < HELD_MAX; i++)
+    if (!g_held[i].used) {
+      g_held[i].used = 1;
+      g_held[i].luid = luid;
+      g_held[i].load = 0.0;
+      return &g_held[i].load;
+    }
+  return &g_held[0].load;
+}
 
+/* One PDH collect per backend tick, shared by every adapter polled in it:
+   a second collect right after the first would give rates over a few
+   microseconds. Returns 0 when the counters cannot be read. */
+static int pdh_collect_tick(void) {
+  if (g_pdh_state < 0)
+    return 0;
   const ULONGLONG now = GetTickCount64();
   if (g_pdh_state > 0 && now - g_pdh_opened_at >= PDH_REOPEN_MS)
     pdh_close();
   if (g_pdh_state == 0 && !pdh_open())
-    return;
+    return 0;
+
+  if (g_pdh_collected_at && now - g_pdh_collected_at < PDH_TICK_MS)
+    return 1; /* already collected in this tick */
 
   if (PdhCollectQueryData(g_pdh_query) != ERROR_SUCCESS)
+    return 0;
+  g_pdh_collected_at = now;
+  /* first collect after (re)opening: rate counters need two collects */
+  g_pdh_priming = (g_pdh_state == 1);
+  g_pdh_state = 2;
+  return 1;
+}
+
+static void pdh_poll(const GpuInfo *g, GpuRuntime *rt) {
+  if (!pdh_collect_tick())
     return;
 
   LUID luid;
@@ -336,13 +392,10 @@ static void pdh_poll(const GpuInfo *g, GpuRuntime *rt) {
   luid.HighPart = g->luid_high;
 
   if (!(rt->avail & GPU_RT_LOAD)) {
-    const int same = g_last_load_luid.LowPart == luid.LowPart &&
-                     g_last_load_luid.HighPart == luid.HighPart;
-    if (g_pdh_state == 1) {
-      /* first sample after (re)opening: rate counters need two collects */
-      g_pdh_state = 2;
-      if (same && g_last_load >= 0.0) {
-        rt->core_load = g_last_load;
+    if (g_pdh_priming) {
+      const double *h = held_load(luid, 0);
+      if (h) {
+        rt->core_load = *h;
         rt->avail |= GPU_RT_LOAD;
       }
     } else {
@@ -351,8 +404,7 @@ static void pdh_poll(const GpuInfo *g, GpuRuntime *rt) {
       /* no instance for this adapter = nothing runs on it right now */
       rt->core_load = ok ? load : 0.0;
       rt->avail |= GPU_RT_LOAD;
-      g_last_load      = rt->core_load;
-      g_last_load_luid = luid;
+      *held_load(luid, 1) = rt->core_load;
     }
   }
 
@@ -436,5 +488,5 @@ void gpu_generic_poll(const GpuInfo *g, GpuRuntime *rt) {
 void gpu_generic_shutdown(void) {
   kmt_close_adapter();
   pdh_close();
-  g_last_load = -1.0;
+  memset(g_held, 0, sizeof(g_held));
 }
