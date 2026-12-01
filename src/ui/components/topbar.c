@@ -13,7 +13,7 @@ void ui_topbar(struct nk_context *ctx, enum AppTab *active) {
     struct nk_style_button st =
         ctx->style.button; // локальная копия стиля кнопки
     if ((int)*active == i) {
-      st.border_color = nk_rgb(30, 144, 255);
+      st.border_color = theme_accent_or(nk_rgb(30, 144, 255));
       st.border = 2.0f;
     } // если кнопка активна — выделить рамкой и цветом
     if (nk_button_label_styled(ctx, &st, names[i]))

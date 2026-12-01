@@ -91,8 +91,8 @@ void ui_titlebar(struct nk_context *ctx, struct AppState *S) {
     /* Themes toggle button — highlighted when panel is open */
     struct nk_style_button theme_btn = s_wnd_btn(ctx);
     if (S->theme_panel_open) {
-        theme_btn.normal = nk_style_item_color(nk_rgba(0, 122, 204, 180));
-        theme_btn.hover  = nk_style_item_color(nk_rgba(0, 122, 204, 220));
+        theme_btn.normal = nk_style_item_color(theme_accent_or(nk_rgba(0, 122, 204, 180)));
+        theme_btn.hover  = nk_style_item_color(theme_accent_or(nk_rgba(0, 122, 204, 220)));
     }
     if (nk_button_label_styled(ctx, &theme_btn, "Themes"))
         S->theme_panel_open = !S->theme_panel_open;
@@ -120,6 +120,7 @@ static const UiShutterItem k_themes[] = {
     { "Default Grey", THEME_DEFAULT_GREY },
     { "Abyss",        THEME_ABYSS        },
     { "Light",        THEME_LIGHT        },
+    { "Kimbie Dark",  THEME_KIMBIE_DARK  },
 };
 
 void ui_theme_panel(struct nk_context *ctx, struct AppState *S, int ww, int wh) {

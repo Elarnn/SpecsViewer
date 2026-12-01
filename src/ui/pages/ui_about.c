@@ -33,9 +33,75 @@ static void strip_inline(const char *src, char *dst, int dst_sz) {
     dst[i] = '\0';
 }
 
+/* Byte length of the part of `s` that fits into one line of width w (greedy
+   word wrap). A word wider than the whole line is split between characters. */
+static int fit_line(const struct nk_user_font *f, const char *s, float w) {
+    float used = 0.0f;
+    int   n    = 0;
+    while (s[n]) {
+        int e = n;
+        while (s[e] == ' ') e++;
+        while (s[e] && s[e] != ' ') e++;
+        const float ww = f->width(f->userdata, f->height, s + n, e - n);
+        if (used + ww > w) break;
+        used += ww;
+        n = e;
+    }
+    if (n > 0 || !s[0]) return n;
+
+    while (s[n]) {
+        int c = n + 1;
+        while (((unsigned char)s[c] & 0xC0) == 0x80) c++; /* whole UTF-8 char */
+        if (n > 0 && f->width(f->userdata, f->height, s, c) > w) break;
+        n = c;
+    }
+    return n;
+}
+
+/* One word-wrapped paragraph; row_h is the height of a single-line row. With
+   a bullet, every line of the text starts after it. The same line breaks give
+   the row height and the drawn lines, so no line can be cut off. */
+static void draw_wrapped(struct nk_context *ctx, const struct nk_font *font,
+                         const char *bullet, const char *text, float row_h) {
+    const struct nk_user_font *f = &font->handle;
+    const float indent = bullet
+        ? f->width(f->userdata, f->height, bullet, (int)strlen(bullet)) : 0.0f;
+    float w = nk_window_get_content_region(ctx).w - indent - 4.0f;
+    if (w < f->height) w = f->height;
+
+    while (*text == ' ') text++;
+
+    int lines = 0;
+    for (const char *t = text; *t; lines++) {
+        t += fit_line(f, t, w);
+        while (*t == ' ') t++;
+    }
+    if (lines < 1) lines = 1;
+
+    struct nk_rect r;
+    nk_layout_row_dynamic(ctx, row_h + (float)(lines - 1) * f->height, 1);
+    if (!nk_widget(&r, ctx)) return; /* scrolled out of view */
+
+    struct nk_command_buffer *out = nk_window_get_canvas(ctx);
+    const struct nk_color none = nk_rgba(0, 0, 0, 0);
+    const struct nk_color col  = ctx->style.text.color;
+
+    if (bullet)
+        nk_draw_text(out, nk_rect(r.x, r.y, indent + 1.0f, f->height),
+                     bullet, (int)strlen(bullet), f, none, col);
+    float y = r.y;
+    for (const char *t = text; *t; y += f->height) {
+        const int n = fit_line(f, t, w);
+        nk_draw_text(out, nk_rect(r.x + indent, y, w + 2.0f, f->height),
+                     t, n, f, none, col);
+        t += n;
+        while (*t == ' ') t++;
+    }
+}
+
 static void render_markdown(struct nk_context *ctx, struct AppState *S,
                             const char *text) {
-    char line[512];
+    char line[2048], cleaned[2048];
     const char *p = text;
 
     while (*p) {
@@ -51,34 +117,17 @@ static void render_markdown(struct nk_context *ctx, struct AppState *S,
             nk_layout_row_dynamic(ctx, 8, 1);
             nk_spacing(ctx, 1);
         } else if (strncmp(line, "### ", 4) == 0) {
-            nk_layout_row_dynamic(ctx, 26, 1);
-            nk_style_push_font(ctx, &S->font_subheader->handle);
-            nk_label(ctx, line + 4, NK_TEXT_LEFT);
-            nk_style_pop_font(ctx);
+            draw_wrapped(ctx, S->font_subheader, NULL, line + 4, 26);
         } else if (strncmp(line, "## ", 3) == 0) {
-            nk_layout_row_dynamic(ctx, 30, 1);
-            nk_style_push_font(ctx, &S->font_subheader->handle);
-            nk_label(ctx, line + 3, NK_TEXT_LEFT);
-            nk_style_pop_font(ctx);
+            draw_wrapped(ctx, S->font_subheader, NULL, line + 3, 30);
         } else if (strncmp(line, "# ", 2) == 0) {
-            nk_layout_row_dynamic(ctx, 34, 1);
-            nk_style_push_font(ctx, &S->font_header->handle);
-            nk_label(ctx, line + 2, NK_TEXT_LEFT);
-            nk_style_pop_font(ctx);
+            draw_wrapped(ctx, S->font_header, NULL, line + 2, 34);
         } else if (strncmp(line, "- ", 2) == 0 || strncmp(line, "* ", 2) == 0) {
-            char cleaned[512]; strip_inline(line + 2, cleaned, sizeof(cleaned));
-            char bullet[520];
-            snprintf(bullet, sizeof(bullet), "  \xC2\xB7 %s", cleaned);
-            nk_layout_row_dynamic(ctx, 24, 1);
-            nk_style_push_font(ctx, &S->font_cyr->handle);
-            nk_label(ctx, bullet, NK_TEXT_LEFT);
-            nk_style_pop_font(ctx);
+            strip_inline(line + 2, cleaned, sizeof(cleaned));
+            draw_wrapped(ctx, S->font_cyr, "  \xC2\xB7 ", cleaned, 24);
         } else {
-            char cleaned[512]; strip_inline(line, cleaned, sizeof(cleaned));
-            nk_layout_row_dynamic(ctx, 24, 1);
-            nk_style_push_font(ctx, &S->font_cyr->handle);
-            nk_label(ctx, cleaned, NK_TEXT_LEFT);
-            nk_style_pop_font(ctx);
+            strip_inline(line, cleaned, sizeof(cleaned));
+            draw_wrapped(ctx, S->font_cyr, NULL, cleaned, 24);
         }
     }
 }

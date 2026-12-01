@@ -24,7 +24,7 @@ void config_load(struct AppState *S) {
     while (fgets(line, sizeof(line), f)) {
         int v;
         if (sscanf(line, "theme=%d",           &v) == 1 &&
-            v >= 0 && v <= THEME_LIGHT) {
+            v >= 0 && v < THEME_COUNT) {
             S->active_theme = v;
             theme_apply_nk(S->ctx, (AppTheme)v);
         }

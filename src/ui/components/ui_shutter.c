@@ -74,8 +74,8 @@ int ui_shutter(struct nk_context   *ctx,
             struct nk_style_button st = ctx->style.button;
             if (is_active) {
                 st.border       = 2.0f;
-                st.border_color = nk_rgb(0, 122, 204);
-                st.normal       = nk_style_item_color(nk_rgba(0, 122, 204, 40));
+                st.border_color = theme_accent_or(nk_rgb(0, 122, 204));
+                st.normal       = nk_style_item_color(theme_accent_or(nk_rgba(0, 122, 204, 40)));
             }
             if (nk_button_label_styled(ctx, &st, items[i].label) && !is_active) {
                 selected  = items[i].id;

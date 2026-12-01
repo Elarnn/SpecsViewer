@@ -73,7 +73,7 @@ static void bench_draw_compare_chart(struct nk_context *ctx, const char *title,
     if (cpu_ratio > 0.0) {
       float fill_w = (float)(cpu_ratio * (double)bounds.w);
       nk_fill_rect(canvas, nk_rect(bounds.x, bounds.y, fill_w, bounds.h),
-                   2.0f, nk_rgb(57, 158, 255));
+                   2.0f, theme_accent_or(nk_rgb(57, 158, 255)));
     }
     if (has_ref) {
       double base_ratio = bench_calc_baseline_ratio(display_max);
