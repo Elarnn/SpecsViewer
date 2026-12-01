@@ -131,16 +131,9 @@ int enum_basic_display_adapters(GpuInfo *out, int max_out, int skip_nvidia) {
       g->subsys = ((ss & 0xFFFFu) << 16) | ((ss >> 16) & 0xFFFFu);
     }
 
-    char desc[256] = {0};
-    if (SetupDiGetDeviceRegistryPropertyA(h, &dev, SPDRP_DEVICEDESC, &regType,
-                                          (PBYTE)desc, (DWORD)sizeof(desc),
-                                          &size) && desc[0])
-      snprintf(g->name, sizeof(g->name), "%.*s", (int)sizeof(g->name) - 1, desc);
-    else
-      snprintf(g->name, sizeof(g->name), "Display adapter %04X:%04X", ven, g->dev);
-
-    /* Driver version / date from the device's class-driver registry key:
+    /* Name, driver version / date from the device's class-driver registry key:
        SPDRP_DRIVER = "{4d36e968-...}\0001"                                */
+    char desc[256] = {0};
     char drvkey[256] = {0};
     if (SetupDiGetDeviceRegistryPropertyA(h, &dev, SPDRP_DRIVER, &regType,
                                           (PBYTE)drvkey, (DWORD)sizeof(drvkey),
@@ -150,11 +143,25 @@ int enum_basic_display_adapters(GpuInfo *out, int max_out, int skip_nvidia) {
                "SYSTEM\\CurrentControlSet\\Control\\Class\\%s", drvkey);
       HKEY hk;
       if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, path, 0, KEY_READ, &hk) == ERROR_SUCCESS) {
+        reg_read_sz(hk, "DriverDesc",    desc,           (DWORD)sizeof(desc));
         reg_read_sz(hk, "DriverVersion", g->drv_version, (DWORD)sizeof(g->drv_version));
         reg_read_sz(hk, "DriverDate",    g->drv_date,    (DWORD)sizeof(g->drv_date));
         RegCloseKey(hk);
       }
     }
+
+    /* SPDRP_DEVICEDESC is only the fallback: it is stored as a reference into
+       the driver's INF ("@oemNN.inf,%...%") and Windows parses the file to
+       resolve it, which takes about 7 s with NVIDIA's 10 MB INF. */
+    if (!desc[0] &&
+        !SetupDiGetDeviceRegistryPropertyA(h, &dev, SPDRP_DEVICEDESC, &regType,
+                                           (PBYTE)desc, (DWORD)sizeof(desc),
+                                           &size))
+      desc[0] = '\0';
+    if (desc[0])
+      snprintf(g->name, sizeof(g->name), "%.*s", (int)sizeof(g->name) - 1, desc);
+    else
+      snprintf(g->name, sizeof(g->name), "Display adapter %04X:%04X", ven, g->dev);
 
     n++;
   }
