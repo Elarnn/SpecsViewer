@@ -3,8 +3,9 @@
 /* GPU stress test and benchmark (Direct3D 11).
 
    One engine, two modes:
-     - Stress test: a heavy procedural scene (raymarched furry torus) keeps
-       the GPU at full load until Stop or the chosen duration;
+     - Stress test: a heavy procedural scene (a ray-traced Moebius strip
+       with an iridescent cellular shell in a sunbeam) keeps the GPU at full load until Stop
+       or the chosen duration;
      - Benchmark: the same scene at 1920x1080 for a fixed time; the score is
        the number of frames rendered.
    The test runs on the GPU picked in the program (DXGI adapter by LUID), in

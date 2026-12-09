@@ -145,7 +145,12 @@ The benchmark, the CPU test and the RAM test cannot run at the same time.
 
 The **GPU** section of the **Bench** page loads the graphics card to 100% in its own window, like a classic "power virus" test, and checks that it computes correctly. The **GPU** list of the section picks the card to test (Direct3D 11), so any card of a multi-GPU system can be tested; the temperature and other sensors always follow the card under test.
 
-- The window renders a raymarched, metal-textured Moebius strip off screen at the chosen resolution (720p to 4K) and shows FPS, time, temperature, load, clock and errors on top. Closing the window stops the test; minimizing it keeps the load.
+- The window renders the scene off screen at the chosen resolution (720p to 4K) and shows FPS, time, temperature, load, clock and errors on top. Closing the window stops the test; minimizing it keeps the load.
+- The scene: an oval Moebius strip in a bright empty space, lit by a wide beam of sunlight from above that circles around it, so the light and the shadows come from every side in turn. Everything is ray traced in the pixel shader and runs on any Direct3D 11 GPU, without vendor libraries.
+  - **Iridescent shell**: the strip is covered with domed cells (a 3D cellular pattern, seamless across the twist) with a glossy thin-film coating whose colour shifts with the view angle; reflections of the floor and the sky, sun glints.
+  - **Volumetric light**: the beam is traced through dusty air, sample by sample, each with its own shadow ray, so the strip casts a visible shadow inside the beam; dust motes float in the light.
+  - Soft shadows of the strip on the floor.
+  - The compiled shaders are cached in `config\shaders` next to the program, so the test starts at once after the first run.
 - **Start stress test**: full load for 5 minutes to 3 hours, a custom time or **Unlimited**.
 - **Run benchmark**: the same scene at 1920x1080 for 60 seconds after a short warm-up; the score is the number of frames rendered.
 - Error detection without lowering the load: between frames a compute shader with integer and floating-point chains is compared with a reference taken at the start (**core errors**); in **Shader + VRAM** mode most of the video memory is filled with a pattern and verified chunk by chunk (**VRAM errors**). A driver reset (TDR) ends the test as a failure.

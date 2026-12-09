@@ -40,19 +40,19 @@ static double selected_duration_sec(const struct AppState *S) {
   return k_dur_sec[d];
 }
 
-static void status_line(struct nk_context *ctx, const RamUiState *u) {
+static void status_line(struct nk_context *ctx, const RamUiState *u, struct nk_color vc) {
   char el[16];
   fmt_hms(el, sizeof(el), u->elapsed_sec);
 
   switch (u->status) {
   case RAM_STATUS_PREPARING:
-    nk_label(ctx, "Status: allocating and locking memory...", NK_TEXT_LEFT);
+    nk_label(ctx, "Allocating and locking memory...", NK_TEXT_LEFT);
     break;
   case RAM_STATUS_RUNNING:
     if (u->total_errors > 0)
-      nk_label_colored(ctx, "Status: running, MEMORY ERRORS DETECTED", NK_TEXT_LEFT, COL_BAD);
+      nk_label_colored(ctx, "Running: MEMORY ERRORS DETECTED", NK_TEXT_LEFT, COL_BAD);
     else
-      nk_labelf(ctx, NK_TEXT_LEFT, "Status: running %s", ram_test_name(u->test));
+      ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, "Running: " UI_V "%s", ram_test_name(u->test));
     break;
   case RAM_STATUS_PASSED:
     if (u->whea_errors > 0)
@@ -73,7 +73,7 @@ static void status_line(struct nk_context *ctx, const RamUiState *u) {
     nk_label_colored(ctx, "Could not run the test, see the log", NK_TEXT_LEFT, COL_BAD);
     break;
   default:
-    nk_label(ctx, "Status: idle", NK_TEXT_LEFT);
+    nk_spacer(ctx); /* idle: nothing to report */
     break;
   }
 }
@@ -98,6 +98,7 @@ float ui_ram_stress_group_height(const struct nk_context *ctx) {
 
 void ui_ram_stress_group(struct nk_context *ctx, struct AppState *S) {
   const RamUiState *u = &g_ui; /* read by ui_ram_stress_update() this frame */
+  const struct nk_color vc = theme_get_value_color((AppTheme)S->active_theme);
   const int other_busy = (int)S->bench.running || (int)S->stab.running;
   const int custom = (S->ram_dur_sel == DUR_CUSTOM);
 
@@ -169,7 +170,7 @@ void ui_ram_stress_group(struct nk_context *ctx, struct AppState *S) {
   if (u->running) nk_widget_disable_end(ctx);
 
   nk_layout_row_dynamic(ctx, ROW_H, 1);
-  nk_label(ctx, ram_test_description(S->ram_test_sel), NK_TEXT_LEFT);
+  ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, UI_DIM "%s", ram_test_description(S->ram_test_sel));
 
   nk_layout_row_template_begin(ctx, 28);
   nk_layout_row_template_push_dynamic(ctx);
@@ -194,7 +195,7 @@ void ui_ram_stress_group(struct nk_context *ctx, struct AppState *S) {
   nk_layout_row_dynamic(ctx, 6, 1);
   nk_spacer(ctx);
   nk_layout_row_dynamic(ctx, 20, 1);
-  status_line(ctx, u);
+  status_line(ctx, u, vc);
 
   {
     char el[16], du[16];
@@ -204,38 +205,38 @@ void ui_ram_stress_group(struct nk_context *ctx, struct AppState *S) {
 
     nk_layout_row_dynamic(ctx, ROW_H, 2);
     if (u->duration_sec > 0.0 && started)
-      nk_labelf(ctx, NK_TEXT_LEFT, "Elapsed: %s / %s", el, du);
+      ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, "Elapsed: " UI_V "%s" UI_DIM " / %s", el, du);
     else
-      nk_labelf(ctx, NK_TEXT_LEFT, "Elapsed: %s", el);
+      ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, "Elapsed: " UI_V "%s", el);
     if (u->total_errors > 0)
-      nk_labelf_colored(ctx, NK_TEXT_LEFT, COL_BAD, "Memory errors: %lld", u->total_errors);
+      ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, "Memory errors: " UI_BAD "%lld", u->total_errors);
     else
-      nk_label(ctx, "Memory errors: 0", NK_TEXT_LEFT);
+      ui_rich_label(ctx, "Memory errors: " UI_V "0", NK_TEXT_LEFT, vc);
 
     if (u->tested_bytes > 0)
-      nk_labelf(ctx, NK_TEXT_LEFT, "Tested: %.1f GB%s", (double)u->tested_bytes / 1073741824.0,
-                u->locked ? " (locked in RAM)" : " (not locked)");
+      ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, "Tested: " UI_V "%.1f GB" UI_DIM "   %s",
+                     (double)u->tested_bytes / 1073741824.0, u->locked ? "locked in RAM" : "not locked");
     else
-      nk_label(ctx, "Tested: -", NK_TEXT_LEFT);
+      ui_rich_label(ctx, "Tested: " UI_DIM "-", NK_TEXT_LEFT, vc);
     if (u->whea_errors < 0)
-      nk_label(ctx, "WHEA errors: n/a", NK_TEXT_LEFT);
+      ui_rich_label(ctx, "WHEA errors: " UI_DIM "n/a", NK_TEXT_LEFT, vc);
     else if (u->whea_errors > 0)
-      nk_labelf_colored(ctx, NK_TEXT_LEFT, COL_WARN, "WHEA errors: %d", u->whea_errors);
+      ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, "WHEA errors: " UI_WARN "%d", u->whea_errors);
     else
-      nk_label(ctx, "WHEA errors: 0", NK_TEXT_LEFT);
+      ui_rich_label(ctx, "WHEA errors: " UI_V "0", NK_TEXT_LEFT, vc);
 
     /* full passes over the tested memory, all patterns together */
     if (u->blocks_total > 0)
-      nk_labelf(ctx, NK_TEXT_LEFT, "Coverage: %.1f passes",
-                (double)u->blocks_done / (double)u->blocks_total);
+      ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, "Coverage: " UI_V "%.1f" UI_E " passes",
+                     (double)u->blocks_done / (double)u->blocks_total);
     else
-      nk_label(ctx, "Coverage: -", NK_TEXT_LEFT);
+      ui_rich_label(ctx, "Coverage: " UI_DIM "-", NK_TEXT_LEFT, vc);
     if (S->snap.data.ram.total_mb > 0)
-      nk_labelf(ctx, NK_TEXT_LEFT, "RAM in use: %.1f / %.1f GB",
-                (double)S->snap.ram_rt.used_mb / 1024.0,
-                (double)S->snap.data.ram.total_mb / 1024.0);
+      ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, "RAM in use: " UI_V "%.1f" UI_DIM " / %.1f GB",
+                     (double)S->snap.ram_rt.used_mb / 1024.0,
+                     (double)S->snap.data.ram.total_mb / 1024.0);
     else
-      nk_label(ctx, "RAM in use: n/a", NK_TEXT_LEFT);
+      ui_rich_label(ctx, "RAM in use: " UI_DIM "n/a", NK_TEXT_LEFT, vc);
   }
 
   /* ── Log (last in the group; grows up to RAM_LOG_LINES rows) ─────────── */
@@ -245,7 +246,7 @@ void ui_ram_stress_group(struct nk_context *ctx, struct AppState *S) {
   nk_label(ctx, "Log:", NK_TEXT_LEFT);
   nk_layout_row_dynamic(ctx, LOG_H, 1);
   if (u->log_n == 0)
-    nk_label(ctx, "Memory errors and events of the test appear here.", NK_TEXT_LEFT);
+    ui_rich_label(ctx, UI_DIM "Memory errors and events of the test appear here.", NK_TEXT_LEFT, vc);
   for (int i = 0; i < u->log_n; i++) {
     const char *line = u->log[i];
     if (strstr(line, "wrong") || strstr(line, "with ") || strstr(line, "Could not") ||

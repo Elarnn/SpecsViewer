@@ -126,21 +126,21 @@ void ui_gpu_stress_update(struct AppState *S) {
   }
 }
 
-static void status_line(struct nk_context *ctx, const GpuStressUi *u) {
+static void status_line(struct nk_context *ctx, const GpuStressUi *u, struct nk_color vc) {
   char el[16];
   fmt_hms(el, sizeof(el), u->elapsed_sec);
   switch (u->status) {
   case GPUS_STATUS_STARTING:
-    nk_label(ctx, "Status: starting (window, shaders, references)...", NK_TEXT_LEFT);
+    nk_label(ctx, "Starting...", NK_TEXT_LEFT);
     break;
   case GPUS_STATUS_RUNNING:
     if (u->core_errors || u->vram_errors)
-      nk_label_colored(ctx, "Status: running, ERRORS DETECTED", NK_TEXT_LEFT, COL_BAD);
+      nk_label_colored(ctx, "Running: ERRORS DETECTED", NK_TEXT_LEFT, COL_BAD);
     else if (u->benchmark)
-      nk_label(ctx, u->bench_phase ? "Status: benchmark running" : "Status: benchmark warming up",
-               NK_TEXT_LEFT);
+      ui_rich_label(ctx, u->bench_phase ? "Running: " UI_V "benchmark" : "Running: " UI_V "benchmark warm-up",
+                    NK_TEXT_LEFT, vc);
     else
-      nk_labelf(ctx, NK_TEXT_LEFT, "Status: stress test running (%s)", gpu_stress_mode_name(u->mode));
+      ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, "Running: " UI_V "stress test, %s", gpu_stress_mode_name(u->mode));
     break;
   case GPUS_STATUS_PASSED:
     nk_labelf_colored(ctx, NK_TEXT_LEFT, COL_OK, "PASSED: no errors in %s", el);
@@ -163,7 +163,7 @@ static void status_line(struct nk_context *ctx, const GpuStressUi *u) {
                      NK_TEXT_LEFT, COL_BAD);
     break;
   default:
-    nk_label(ctx, "Status: idle", NK_TEXT_LEFT);
+    nk_spacer(ctx); /* idle: nothing to report */
     break;
   }
 }
@@ -186,6 +186,7 @@ float ui_gpu_stress_group_height(const struct nk_context *ctx) {
 
 void ui_gpu_stress_group(struct nk_context *ctx, struct AppState *S) {
   const GpuStressUi *u = &g_ui;
+  const struct nk_color vc = theme_get_value_color((AppTheme)S->active_theme);
   const int custom = (S->gpus_dur_sel == DUR_CUSTOM);
   const int cpu_bench = (int)S->bench.running;
   const int cpu_tests = (int)S->stab.running || (int)S->ram.running;
@@ -203,8 +204,8 @@ void ui_gpu_stress_group(struct nk_context *ctx, struct AppState *S) {
 
   /* GPU under test: only cards with a Direct3D adapter (LUID) can run it */
   nk_layout_row_template_begin(ctx, 24);
-  nk_layout_row_template_push_static(ctx, 72);
-  nk_layout_row_template_push_static(ctx, 443);
+  nk_layout_row_template_push_static(ctx, 84);
+  nk_layout_row_template_push_static(ctx, 431);
   nk_layout_row_template_push_dynamic(ctx);
   nk_layout_row_template_end(ctx);
   {
@@ -222,9 +223,9 @@ void ui_gpu_stress_group(struct nk_context *ctx, struct AppState *S) {
     nk_label(ctx, "GPU:", NK_TEXT_LEFT);
     if (n == 0) {
       static const char *def[1] = { "System default GPU" };
-      nk_combo(ctx, def, 1, 0, 22, nk_vec2(443, 60));
+      nk_combo(ctx, def, 1, 0, 22, nk_vec2(431, 60));
     } else {
-      int c = nk_combo(ctx, items, n, cur, 22, nk_vec2(443, 30.0f * (float)n + 16.0f));
+      int c = nk_combo(ctx, items, n, cur, 22, nk_vec2(431, 30.0f * (float)n + 16.0f));
       if (!u->running && c != cur) {
         S->gpus_dev_sel = map[c];
         config_save(S);
@@ -234,7 +235,7 @@ void ui_gpu_stress_group(struct nk_context *ctx, struct AppState *S) {
   }
 
   nk_layout_row_template_begin(ctx, 24);
-  nk_layout_row_template_push_static(ctx, 72);
+  nk_layout_row_template_push_static(ctx, 84);
   nk_layout_row_template_push_static(ctx, 175);
   nk_layout_row_template_push_static(ctx, 14);
   nk_layout_row_template_push_static(ctx, 104);
@@ -256,7 +257,7 @@ void ui_gpu_stress_group(struct nk_context *ctx, struct AppState *S) {
   }
 
   nk_layout_row_template_begin(ctx, 24);
-  nk_layout_row_template_push_static(ctx, 72);
+  nk_layout_row_template_push_static(ctx, 84);
   nk_layout_row_template_push_static(ctx, 175);
   if (custom) {
     nk_layout_row_template_push_static(ctx, 6);
@@ -285,7 +286,7 @@ void ui_gpu_stress_group(struct nk_context *ctx, struct AppState *S) {
   }
 
   nk_layout_row_template_begin(ctx, 24);
-  nk_layout_row_template_push_static(ctx, 247);
+  nk_layout_row_template_push_static(ctx, 262);
   nk_layout_row_template_push_static(ctx, 90);
   nk_layout_row_template_push_dynamic(ctx);
   nk_layout_row_template_end(ctx);
@@ -299,7 +300,7 @@ void ui_gpu_stress_group(struct nk_context *ctx, struct AppState *S) {
   if (u->running) nk_widget_disable_end(ctx);
 
   nk_layout_row_dynamic(ctx, ROW_H, 1);
-  nk_label(ctx, gpu_stress_mode_description(S->gpus_mode_sel), NK_TEXT_LEFT);
+  ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, UI_DIM "%s", gpu_stress_mode_description(S->gpus_mode_sel));
 
   /* ── buttons ─────────────────────────────────────────────────────────── */
   nk_layout_row_template_begin(ctx, 28);
@@ -347,7 +348,7 @@ void ui_gpu_stress_group(struct nk_context *ctx, struct AppState *S) {
   nk_layout_row_dynamic(ctx, 6, 1);
   nk_spacer(ctx);
   nk_layout_row_dynamic(ctx, 20, 1);
-  status_line(ctx, u);
+  status_line(ctx, u, vc);
   {
     char el[16], du[16];
     fmt_hms(el, sizeof(el), u->elapsed_sec);
@@ -356,29 +357,30 @@ void ui_gpu_stress_group(struct nk_context *ctx, struct AppState *S) {
 
     if (u->benchmark && started) {
       fmt_hms(du, sizeof(du), GPUS_BENCH_SEC);
-      nk_labelf(ctx, NK_TEXT_LEFT, "Elapsed: %s / %s", el, du);
+      ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, "Elapsed: " UI_V "%s" UI_DIM " / %s", el, du);
     } else if (u->duration_sec > 0.0 && started) {
       fmt_hms(du, sizeof(du), u->duration_sec);
-      nk_labelf(ctx, NK_TEXT_LEFT, "Elapsed: %s / %s", el, du);
+      ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, "Elapsed: " UI_V "%s" UI_DIM " / %s", el, du);
     } else {
-      nk_labelf(ctx, NK_TEXT_LEFT, "Elapsed: %s", el);
+      ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, "Elapsed: " UI_V "%s", el);
     }
     if (started)
-      nk_labelf(ctx, NK_TEXT_LEFT, "FPS: %.0f   (average %.1f)", u->fps_now, u->fps_avg);
+      ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, "FPS: " UI_V "%.0f" UI_DIM "   average %.1f", u->fps_now, u->fps_avg);
     else
-      nk_label(ctx, "FPS: -", NK_TEXT_LEFT);
+      ui_rich_label(ctx, "FPS: " UI_DIM "-", NK_TEXT_LEFT, vc);
 
     if (u->core_errors)
-      nk_labelf_colored(ctx, NK_TEXT_LEFT, COL_BAD, "Core errors: %lld", u->core_errors);
+      ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, "Core errors: " UI_BAD "%lld", u->core_errors);
     else
-      nk_labelf(ctx, NK_TEXT_LEFT, "Core errors: 0   (%lld checks)", u->checks);
+      ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, "Core errors: " UI_V "0" UI_DIM "   %lld checks", u->checks);
     if (u->mode == GPUS_MODE_SHADER_VRAM && !u->benchmark && started) {
       if (u->vram_errors)
-        nk_labelf_colored(ctx, NK_TEXT_LEFT, COL_BAD, "VRAM errors: %lld", u->vram_errors);
+        ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, "VRAM errors: " UI_BAD "%lld", u->vram_errors);
       else
-        nk_labelf(ctx, NK_TEXT_LEFT, "VRAM errors: 0   (%llu GB checked)", u->vram_tested_mb / 1024ull);
+        ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, "VRAM errors: " UI_V "0" UI_DIM "   %llu GB checked",
+                       u->vram_tested_mb / 1024ull);
     } else {
-      nk_label(ctx, "VRAM errors: -", NK_TEXT_LEFT);
+      ui_rich_label(ctx, "VRAM errors: " UI_DIM "-", NK_TEXT_LEFT, vc);
     }
 
     /* the card under test while it runs, the card in the GPU list otherwise */
@@ -394,35 +396,38 @@ void ui_gpu_stress_group(struct nk_context *ctx, struct AppState *S) {
     }
     if (rt->avail & GPU_RT_TEMP) {
       if (g_temp_max > 0)
-        nk_labelf(ctx, NK_TEXT_LEFT, "GPU temp: %d C   (max %d C)", rt->clock_temp, g_temp_max);
+        ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, "GPU temp: " UI_V "%d C" UI_DIM "   max %d C",
+                       rt->clock_temp, g_temp_max);
       else
-        nk_labelf(ctx, NK_TEXT_LEFT, "GPU temp: %d C", rt->clock_temp);
+        ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, "GPU temp: " UI_V "%d C", rt->clock_temp);
     } else {
-      nk_label(ctx, "GPU temp: n/a", NK_TEXT_LEFT);
+      ui_rich_label(ctx, "GPU temp: " UI_DIM "n/a", NK_TEXT_LEFT, vc);
     }
     if (rt->avail & GPU_RT_POWER) {
       if (g_power_max > 0.0)
-        nk_labelf(ctx, NK_TEXT_LEFT, "Power: %.0f W   (max %.0f W)", rt->power_w, g_power_max);
+        ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, "Power: " UI_V "%.0f W" UI_DIM "   max %.0f W",
+                       rt->power_w, g_power_max);
       else
-        nk_labelf(ctx, NK_TEXT_LEFT, "Power: %.0f W", rt->power_w);
+        ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, "Power: " UI_V "%.0f W", rt->power_w);
     } else {
-      nk_label(ctx, "Power: n/a", NK_TEXT_LEFT);
+      ui_rich_label(ctx, "Power: " UI_DIM "n/a", NK_TEXT_LEFT, vc);
     }
 
     if (rt->avail & GPU_RT_CORE_FREQ)
-      nk_labelf(ctx, NK_TEXT_LEFT, "Core clock: %d MHz", rt->curr_core_freq);
+      ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, "Core clock: " UI_V "%d MHz", rt->curr_core_freq);
     else
-      nk_label(ctx, "Core clock: n/a", NK_TEXT_LEFT);
+      ui_rich_label(ctx, "Core clock: " UI_DIM "n/a", NK_TEXT_LEFT, vc);
     if (rt->avail & GPU_RT_LOAD)
-      nk_labelf(ctx, NK_TEXT_LEFT, "GPU load: %.0f%%", rt->core_load);
+      ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, "GPU load: " UI_V "%.0f%%", rt->core_load);
     else
-      nk_label(ctx, "GPU load: n/a", NK_TEXT_LEFT);
+      ui_rich_label(ctx, "GPU load: " UI_DIM "n/a", NK_TEXT_LEFT, vc);
   }
 
   if (u->status == GPUS_STATUS_DONE) {
     nk_layout_row_dynamic(ctx, 26, 1);
-    nk_labelf_colored(ctx, NK_TEXT_LEFT, COL_OK, "Score: %lld points   (%.1f FPS average, 1920x1080, %.0f s)",
-                      u->frames, u->fps_avg, GPUS_BENCH_SEC);
+    ui_rich_labelf(ctx, NK_TEXT_LEFT, vc,
+                   UI_OK "Score: " UI_V "%lld" UI_E " points" UI_DIM "   %.1f FPS average, 1920x1080, %.0f s",
+                   u->frames, u->fps_avg, GPUS_BENCH_SEC);
   }
 
   /* ── log ─────────────────────────────────────────────────────────────── */
@@ -432,7 +437,7 @@ void ui_gpu_stress_group(struct nk_context *ctx, struct AppState *S) {
   nk_label(ctx, "Log:", NK_TEXT_LEFT);
   nk_layout_row_dynamic(ctx, LOG_H, 1);
   if (u->log_n == 0)
-    nk_label(ctx, "The test opens its own window; closing it stops the test.", NK_TEXT_LEFT);
+    ui_rich_label(ctx, UI_DIM "The test opens its own window; closing it stops the test.", NK_TEXT_LEFT, vc);
   for (int i = 0; i < u->log_n; i++) {
     const char *line = u->log[i];
     if (strstr(line, "wrong") || strstr(line, "reset") || strstr(line, "failed") ||

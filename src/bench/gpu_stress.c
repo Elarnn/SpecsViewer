@@ -63,11 +63,28 @@ static const char k_hlsl_vs[] =
   "  return float4(p * float2(2, -2) + float2(-1, 1), 0, 1);\n"
   "}\n";
 
-/* raymarched Moebius strip of engraved metal (fbm relief), colour flowing
-   along the band, two rays per pixel (anti-aliased): ~15000 noise lookups
-   per pixel */
+/* Ray-traced scene, two rays per pixel (anti-aliased): an oval Moebius strip
+   with a cellular, iridescent shell (domed cells, thin-film colours that
+   shift with the view angle) in a bright empty space, lit by a wide sunbeam
+   from above that circles around it (light and shadows from every side).
+     - glossy reflections of the floor and the sky, sun glints;
+     - soft shadows of the strip on the floor;
+     - the beam is a volume: 40 samples of dusty air per ray inside the beam,
+       each with its own shadow ray, plus dust motes floating in the light. */
 static const char k_hlsl_scene[] =
   "cbuffer C : register(b0) { float time; float2 res; float pad0; };\n"
+  "static const float R0 = 1.2;\n"
+  "static const float HW = 0.55;\n"
+  "static const float SX = 1.4;\n"
+  "static const float FLOOR_Y = -1.45;\n"
+  "static const float WIN_Y = 5.0;\n"
+  "static const float BOUND = 2.55;\n"
+  "static const float3 SUN = float3(1.0, 0.88, 0.7) * 3.0;\n"
+  "static const float3 KEY = float3(0.62, 0.62, 0.66);\n"
+  "static const float3 KDIR = float3(0.48, 0.62, 0.62);\n"
+  "static const float3 B0 = float3(0.0, 0.0, 0.0);\n"
+  "static float3 L;\n"
+  "float2 rot(float2 v, float a) { float c = cos(a), s = sin(a); return float2(c*v.x - s*v.y, s*v.x + c*v.y); }\n"
   "float hash(float3 p) { p = frac(p * 0.3183099 + 0.1); p *= 17.0;\n"
   "  return frac(p.x * p.y * p.z * (p.x + p.y + p.z)); }\n"
   "float noise(float3 x) { float3 i = floor(x); float3 f = frac(x); f = f * f * (3.0 - 2.0 * f);\n"
@@ -75,53 +92,181 @@ static const char k_hlsl_scene[] =
   "                   lerp(hash(i + float3(0,1,0)), hash(i + float3(1,1,0)), f.x), f.y),\n"
   "              lerp(lerp(hash(i + float3(0,0,1)), hash(i + float3(1,0,1)), f.x),\n"
   "                   lerp(hash(i + float3(0,1,1)), hash(i + float3(1,1,1)), f.x), f.y), f.z); }\n"
-  "float fbm(float3 p) { float a = 0.5, s = 0.0;\n"
-  /* [loop]: an unrolled fbm inlined into every map() call made the shader
-     300 KB and took 13 s to compile; the driver unrolls it anyway */
-  "  [loop] for (int i = 0; i < 6; i++) { s += a * noise(p); p *= 2.03; a *= 0.5; } return s; }\n"
-  "float2 rot(float2 v, float a) { float c = cos(a), s = sin(a); return float2(c*v.x - s*v.y, s*v.x + c*v.y); }\n"
-  /* colour along the band: teal -> violet -> gold, period 1 (seamless) */
-  "float3 palette(float t) { return 0.5 + 0.5 * cos(6.28318 * (t + float3(0.55, 0.75, 0.95))); }\n"
-  /* Moebius strip: around the Y axis at radius 1.1, the cross-section (a thin
-     slab with fbm relief) turns by half the angle: one half-twist per loop */
-  "float map(float3 p, out float tex, out float ang) {\n"
-  /* tilt towards the camera first, then spin about the ring's own axis:
-     the ring keeps its tilt and never turns edge-on */
-  "  p.yz = rot(p.yz, 0.8 + 0.12 * sin(time * 0.25));\n"
-  "  p.xz = rot(p.xz, time * 0.4);\n"
-  "  ang = atan2(p.z, p.x);\n"
-  "  float2 q = float2(length(p.xz) - 1.15, p.y);\n"
-  "  q = rot(q, 0.5 * ang + time * 0.2);\n"
-  "  tex = fbm(p * 12.0 + time * 0.15);\n"
-  "  float2 b = abs(q) - float2(0.36, 0.035 + 0.025 * tex);\n"
-  /* the twist breaks the distance bound: scaled for safe steps */
-  "  return 0.7 * (length(max(b, 0.0)) + min(max(b.x, b.y), 0.0)); }\n"
-  "float3 shade(float2 px) {\n"
+  "float3 sun_dir() { float a = time * 0.45 + 2.5; return normalize(float3(0.6 * cos(a), 1.0, 0.6 * sin(a))); }\n"
+  /* the beam: a round shaft along L through B0, soft edge */
+  "float win_mask(float3 p) {\n"
+  "  float3 x = (p - B0) - L * dot(p - B0, L);\n"
+  "  return 1.0 - smoothstep(1.25, 1.5, length(x)); }\n"
+  "float sphere_hit(float3 ro, float3 rd, out float t1) {\n"
+  "  float b = dot(ro, rd), h = b * b - dot(ro, ro) + BOUND * BOUND;\n"
+  "  if (h < 0.0) { t1 = -1.0; return -1.0; }\n"
+  "  h = sqrt(h); t1 = -b + h; return -b - h; }\n"
+  /* object space: tilted towards the camera, spun about its own axis, stretched along x (an oval) */
+  "float3 to_obj(float3 p) {\n"
+  "  p.yz = rot(p.yz, -0.55 + 0.1 * sin(time * 0.25));\n"
+  "  p.xz = rot(p.xz, time * 0.3);\n"
+  "  p.x /= SX;\n"
+  "  return p; }\n"
+  /* the Moebius band: a wide rounded slab whose cross-section turns half a turn per loop */
+  "float strip(float3 p) {\n"
+  "  p = to_obj(p);\n"
+  "  float ang = atan2(p.z, p.x);\n"
+  "  float2 q = rot(float2(length(p.xz) - R0, p.y), 0.5 * ang);\n"
+  "  float2 b = abs(q) - float2(HW - 0.03, 0.022);\n"
+  "  return 0.7 * (length(max(b, 0.0)) + min(max(b.x, b.y), 0.0) - 0.03); }\n"
+  "float3 strip_normal(float3 p) {\n"
+  "  float3 n = 0.0;\n"
+  "  [loop] for (int i = 0; i < 4; i++) {\n"
+  "    float3 e = 2.0 * float3((((uint)i + 3u) >> 1) & 1u, ((uint)i >> 1) & 1u, (uint)i & 1u) - 1.0;\n"
+  "    n += e * strip(p + e * 0.001); }\n"
+  "  return normalize(n); }\n"
+  "float trace(float3 ro, float3 rd, float tmax, int steps) {\n"
+  "  float t1, t = sphere_hit(ro, rd, t1);\n"
+  "  if (t1 < 0.0) return 1e9;\n"
+  "  t = max(t, 0.0); float te = min(t1, tmax);\n"
+  "  [loop] for (int i = 0; i < steps; i++) {\n"
+  "    float d = strip(ro + rd * t);\n"
+  "    if (d < 0.0004 * (1.0 + t)) return t;\n"
+  "    t += d; if (t > te) break; }\n"
+  "  return 1e9; }\n"
+  "float shadow(float3 p, int steps) {\n"
+  "  float t1, t = sphere_hit(p, L, t1);\n"
+  "  if (t1 < 0.0) return 1.0;\n"
+  "  t = max(t, 0.01); float s = 1.0;\n"
+  "  [loop] for (int i = 0; i < steps; i++) {\n"
+  "    float d = strip(p + L * t);\n"
+  "    s = min(s, 16.0 * d / t);\n"
+  "    if (s < 0.01) return 0.0;\n"
+  "    t += clamp(d, 0.01, 0.2); if (t > t1) break; }\n"
+  "  return smoothstep(0.0, 1.0, s); }\n"
+  /* cells on the surface (3D Voronoi in object space, so the twist has no seam): .x = distance to the cell border, .y = cell id */
+  "float2 cells(float3 p) {\n"
+  "  float3 i = floor(p), f = frac(p);\n"
+  "  float d1 = 8.0, d2 = 8.0, id = 0.0;\n"
+  "  [loop] for (int k = 0; k < 27; k++) {\n"
+  "    uint u = (uint)k;\n"
+  "    float3 o = float3(u % 3u, (u / 3u) % 3u, u / 9u) - 1.0;\n"
+  "    float h = hash(i + o);\n"
+  "    float3 r = o + float3(h, frac(h * 17.31), frac(h * 41.73)) - f;\n"
+  "    float d = dot(r, r);\n"
+  "    if (d < d1) { d2 = d1; d1 = d; id = h; } else if (d < d2) { d2 = d; } }\n"
+  "  return float2(sqrt(d2) - sqrt(d1), id); }\n"
+  /* thin-film interference: the colour shifts with the film thickness and the view angle */
+  "float3 film(float x) { return 0.5 + 0.5 * cos(6.2831853 * (x + float3(0.0, 0.33, 0.67))); }\n"
+  "float3 amb(float3 n) { return lerp(float3(0.2, 0.19, 0.18), float3(0.32, 0.36, 0.44), n.y * 0.5 + 0.5); }\n"
+  "float3 sky(float3 rd) {\n"
+  "  float3 c = lerp(float3(0.5, 0.48, 0.46), float3(0.3, 0.38, 0.52), saturate(rd.y * 1.2));\n"
+  "  return c + SUN * 0.5 * pow(saturate(dot(rd, L)), 300.0); }\n"
+  /* light stone tiles with dark grout; t: distance, the grout fades out far away (no moire) */
+  "float3 floor_alb(float2 xz, float t) {\n"
+  "  float2 g = xz * 1.25, c = floor(g), f = abs(frac(g) - 0.5);\n"
+  "  float grout = smoothstep(0.482, 0.494, max(f.x, f.y)) * exp(-t * 0.09);\n"
+  "  float v = 0.85 + 0.15 * hash(float3(c, 3.0));\n"
+  "  float m = noise(float3(xz * 3.0, c.x * 7.0 + c.y));\n"
+  "  float3 a = float3(0.42, 0.4, 0.38) * v * (0.88 + 0.24 * m);\n"
+  "  return lerp(a, float3(0.16, 0.15, 0.15), grout); }\n"
+  "float3 haze(float3 col, float3 rd, float t) {\n"
+  "  return lerp(col, sky(float3(rd.x, 0.0, rd.z)), 1.0 - exp(-max(t - 10.0, 0.0) * 0.025)); }\n"
+  /* the floor and the sky, without the strip */
+  "float3 env(float3 ro, float3 rd) {\n"
+  "  if (rd.y >= 0.0) return sky(rd);\n"
+  "  float t = (FLOOR_Y - ro.y) / rd.y; float3 p = ro + rd * t;\n"
+  "  float lit = win_mask(p);\n"
+  "  return haze(floor_alb(p.xz, t) * (amb(float3(0.0, 1.0, 0.0)) + KEY * KDIR.y + SUN * lit), rd, t); }\n"
+  "float3 shade(float2 px, float jit) {\n"
   "  float2 uv = (px * 2.0 - res) / res.y; uv.y = -uv.y;\n"
-  "  float3 ro = float3(0, 0, 3.4), rd = normalize(float3(uv, -1.6));\n"
-  "  float t = 0.0, tex = 0.0, ang = 0.0, glow = 0.0;\n"
-  "  float3 col = lerp(float3(0.015,0.02,0.05), float3(0.06,0.04,0.10), uv.y * 0.5 + 0.5);\n"
-  "  [loop] for (int i = 0; i < 160; i++) {\n"
-  "    float3 p = ro + rd * t; float d = map(p, tex, ang);\n"
-  "    glow += exp(-max(d, 0.0) * 12.0) * 0.010;\n"
-  "    if (d < 0.0015) {\n"
-  "      float e = 0.002, a, b2;\n"
-  "      float3 n = normalize(float3(map(p + float3(e,0,0), a, b2) - map(p - float3(e,0,0), a, b2),\n"
-  "                                  map(p + float3(0,e,0), a, b2) - map(p - float3(0,e,0), a, b2),\n"
-  "                                  map(p + float3(0,0,e), a, b2) - map(p - float3(0,0,e), a, b2)));\n"
-  "      float3 l = normalize(float3(0.5, 0.8, 0.6)), h = normalize(l - rd);\n"
-  "      float dif = saturate(dot(n, l));\n"
-  "      float spe = pow(saturate(dot(n, h)), 48.0);\n"
-  "      float fre = pow(1.0 - saturate(abs(dot(n, rd))), 3.0);\n"
-  "      float3 base = palette(ang / 6.28318 + time * 0.03) * (0.45 + 0.55 * tex);\n"
-  "      col = base * (0.14 + 0.86 * dif) + spe * 0.85 + fre * float3(0.45, 0.6, 1.0) * 0.5;\n"
-  "      break; }\n"
-  "    t += d; if (t > 8.0) break; }\n"
-  "  col += glow * float3(0.35, 0.45, 1.0);\n"
-  "  return saturate(col); }\n"
+  "  float3 ro = float3(0.0, 1.245, 4.93), ta = float3(0.0, -0.2, 0.0);\n"
+  "  float3 fw = normalize(ta - ro), rt = normalize(cross(fw, float3(0.0, 1.0, 0.0))), up = cross(rt, fw);\n"
+  "  float3 rd = normalize(uv.x * rt + uv.y * up + 1.75 * fw);\n"
+  "  float ts = trace(ro, rd, 14.0, 200);\n"
+  "  float tf = rd.y < 0.0 ? (FLOOR_Y - ro.y) / rd.y : 1e9;\n"
+  "  float th = min(ts, tf);\n"
+  /* the hit: its own light (one shadow ray), then where its reflection goes */
+  "  float3 col = 0.0, direct = 0.0, w = 0.0, sp = ro, sr = rd, lp = ro;\n"
+  "  float tsec = 0.0, lightme = 0.0;\n"
+  "  if (ts < 1e8 && ts <= tf) {\n"
+  "    float3 p = ro + rd * ts, n = strip_normal(p);\n"
+  /* domed cells: bump normal from the height gradient */
+  "    float3 po = to_obj(p);\n"
+  "    float2 c0 = 0.0;\n"
+  "    float hs[4];\n"
+  "    const float e = 0.002;\n"
+  "    [loop] for (int k = 0; k < 4; k++) {\n"
+  "      float3 o = k == 0 ? 0.0 : float3(k == 1, k == 2, k == 3) * e;\n"
+  "      float2 cc = cells(to_obj(p + o) * 6.0);\n"
+  "      if (k == 0) c0 = cc;\n"
+  "      hs[k] = smoothstep(0.0, 0.35, cc.x); }\n"
+  "    float h0 = hs[0];\n"
+  "    float3 gr = float3(hs[1], hs[2], hs[3]) - h0;\n"
+  "    float3 nb = normalize(n - 0.006 / e * (gr - n * dot(gr, n)));\n"
+  "    float cv = saturate(dot(nb, -rd));\n"
+  "    float3 iri = film(0.3 + 0.5 * noise(po * 1.6) + 0.06 * c0.y + 0.12 * h0 + 0.75 * cv);\n"
+  "    iri = lerp(float3(0.26, 0.26, 0.27), iri, 0.22);\n"
+  "    float groove = 1.0 - smoothstep(0.0, 0.035, c0.x);\n"
+  "    float F = 0.06 + 0.94 * pow(1.0 - cv, 5.0);\n"
+  "    col = iri * (amb(nb) * 0.12 + KEY * 0.2 * saturate(dot(nb, KDIR))) * (1.0 - 0.85 * groove);\n"
+  "    w = lerp(iri * 0.3, float3(0.7, 0.7, 0.7), F) * (1.0 - 0.8 * groove);\n"
+  "    sp = p + n * 0.004; sr = reflect(rd, nb); tsec = 6.0;\n"
+  "    float gl = saturate(dot(sr, L));\n"
+  "    direct = SUN * (iri * 0.12 * saturate(dot(nb, L)) + w * (2.5 * pow(gl, 80.0) + 0.2 * pow(gl, 10.0)));\n"
+  "    col += KEY * w * pow(saturate(dot(sr, KDIR)), 40.0);\n"
+  "    lp = p + n * 0.006; lightme = 1.0;\n"
+  "  } else if (tf < 1e8) {\n"
+  "    float3 p = ro + rd * tf, alb = floor_alb(p.xz, tf);\n"
+  "    lp = p; lightme = 1.0;\n"
+  "    col = alb * (amb(float3(0.0, 1.0, 0.0)) + KEY * KDIR.y); direct = alb * SUN;\n"
+  "    w = 0.02 + 0.1 * pow(1.0 - abs(rd.y), 5.0); sr = reflect(rd, float3(0.0, 1.0, 0.0)); sp = p; tsec = 8.0;\n"
+  "  } else {\n"
+  "    col = sky(rd);\n"
+  "  }\n"
+  "  if (lightme > 0.0) {\n"
+  "    float lit = win_mask(lp);\n"
+  "    if (lit > 0.002) lit *= shadow(lp, 40);\n"
+  "    col += direct * lit;\n"
+  "  }\n"
+  "  if (tsec > 0.0) {\n"
+  /* reflection: the strip (flat colour) or the floor and the sky */
+  "    float t2 = trace(sp, sr, tsec, 80);\n"
+  "    col += w * (t2 < 1e8 ? float3(0.1, 0.1, 0.11) : env(sp, sr));\n"
+  "  }\n"
+  "  if (th < 1e8) col = haze(col, rd, th);\n"
+  /* light shaft: dusty air lit by the beam, shadowed by the strip; samples only inside the beam cylinder */
+  "  float3 oc = (ro - B0) - L * dot(ro - B0, L), rp = rd - L * dot(rd, L);\n"
+  "  float ca = dot(rp, rp), cb = dot(oc, rp), cc = dot(oc, oc) - 1.55 * 1.55, chd = cb * cb - ca * cc;\n"
+  "  float t0 = 0.0, tmax = 0.0;\n"
+  "  if (chd > 0.0) { chd = sqrt(chd); t0 = max((-cb - chd) / ca, 0.0); tmax = min((-cb + chd) / ca, min(th, 16.0)); }\n"
+  "  float dt = max(tmax - t0, 0.0) / 40.0, T = 1.0;\n"
+  "  float cs = dot(rd, L), g = 0.45;\n"
+  "  float phase = 0.2 + 1.8 * (1.0 - g * g) / pow(abs(1.0 + g * g - 2.0 * g * cs), 1.5);\n"
+  "  float3 acc = 0.0;\n"
+  "  [loop] for (int i = 0; i < 40; i++) {\n"
+  "    float3 p = ro + rd * (t0 + (i + jit) * dt);\n"
+  "    float m = win_mask(p);\n"
+  "    if (m > 0.002) m *= shadow(p, 16);\n"
+  "    float dens = 0.022 * (0.3 + noise(p * 1.3 + float3(0.15, -0.08, 0.1) * time));\n"
+  "    acc += T * dens * dt * SUN * m * phase;\n"
+  "    T *= exp(-dens * dt * 0.5); }\n"
+  /* dust motes: particles on depth slices, seen only inside the beam */
+  "  [loop] for (int k = 0; k < 14; k++) {\n"
+  "    float z = 1.6 - k * 0.28, t = (z - ro.z) / rd.z;\n"
+  "    if (t <= 0.0 || t >= th) continue;\n"
+  "    float3 p = ro + rd * t;\n"
+  "    float2 gd = p.xy * 11.0 + float2(k * 0.37, k * 0.61 + time * 0.25);\n"
+  "    float2 c = floor(gd);\n"
+  "    float h = hash(float3(c, k));\n"
+  "    if (h > 0.12) continue;\n"
+  "    float2 o = 0.5 + 0.3 * float2(sin(time * 0.7 + h * 40.0), cos(time * 0.53 + h * 23.0));\n"
+  "    float d = length(frac(gd) - o) / 11.0, sz = 0.0025 + 0.003 * frac(h * 13.0);\n"
+  "    float a = 1.0 - smoothstep(sz * 0.3, sz, d);\n"
+  "    if (a <= 0.0) continue;\n"
+  "    acc += a * win_mask(p) * SUN * 0.12 * phase; }\n"
+  "  col = col * T + acc;\n"
+  "  return saturate(col * (2.51 * col + 0.03) / (col * (2.43 * col + 0.59) + 0.14)); }\n"
   "float4 main(float4 pos : SV_Position) : SV_Target {\n"
-  "  float3 c = 0.5 * (shade(pos.xy + float2(-0.25, -0.25)) + shade(pos.xy + float2(0.25, 0.25)));\n"
-  "  return float4(pow(c, 0.4545), 1.0); }\n";
+  "  L = sun_dir();\n"
+  "  float j = frac(52.9829189 * frac(dot(pos.xy, float2(0.06711056, 0.00583715))));\n"
+  "  float3 c = 0.5 * (shade(pos.xy + float2(-0.25, -0.25), j) + shade(pos.xy + float2(0.25, 0.25), frac(j + 0.5)));\n"
+  "  return float4(pow(saturate(c), 0.4545), 1.0); }\n";
 
 /* textured rectangle: the scene into the window, the text panel on top */
 static const char k_hlsl_blit[] =
@@ -400,13 +545,86 @@ static ID3DBlob *compile(Ctx *c, PFN_D3DCompile fn, const char *src, const char 
   return code;
 }
 
-static int create_shaders(Ctx *c) {
-  HMODULE dll = LoadLibraryExA("d3dcompiler_47.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
-  PFN_D3DCompile fn = dll ? (PFN_D3DCompile)(void *)GetProcAddress(dll, "D3DCompile") : NULL;
-  if (!fn) {
-    gs_log(c->st, "d3dcompiler_47.dll not found");
-    return 0;
+/* Compiled shader cache. The scene shader takes seconds to compile, so its
+   bytecode is kept in config\shaders next to the program, one file per
+   shader, tagged with a hash of the source: a changed shader is compiled
+   again and overwrites the file. A missing, unreadable or broken file (the
+   bytecode carries its own checksum, the driver rejects a damaged one) just
+   means a compile. */
+static uint64_t fnv1a(uint64_t h, const char *s) {
+  for (; *s; s++) {
+    h ^= (unsigned char)*s;
+    h *= 0x100000001B3ull;
   }
+  return h * 0x100000001B3ull; /* the terminator separates the fields */
+}
+
+static uint64_t shader_key(const char *src, const char *entry, const char *target) {
+  return fnv1a(fnv1a(fnv1a(0xCBF29CE484222325ull, src), entry), target);
+}
+
+#define CACHE_PATH_LEN (MAX_PATH + 48)
+
+/* <program folder>\config\shaders\gpu_<index>.bin; out: CACHE_PATH_LEN chars */
+static void cache_path(char *out, size_t index, int make_dirs) {
+  out[0] = '\0';
+  const DWORD len = GetModuleFileNameA(NULL, out, MAX_PATH);
+  if (len == 0 || len >= MAX_PATH) { out[0] = '\0'; return; }
+  char *sep = strrchr(out, '\\');
+  if (sep) *sep = '\0';
+  strcat(out, "\\config");
+  if (make_dirs) CreateDirectoryA(out, NULL);
+  strcat(out, "\\shaders");
+  if (make_dirs) CreateDirectoryA(out, NULL);
+  char name[16];
+  snprintf(name, sizeof(name), "\\gpu_%u.bin", (unsigned)(index % 100u));
+  strcat(out, name);
+}
+
+static void *cache_load(size_t index, uint64_t key, size_t *size) {
+  char path[CACHE_PATH_LEN];
+  cache_path(path, index, 0);
+  FILE *f = path[0] ? fopen(path, "rb") : NULL;
+  if (!f) return NULL;
+  uint64_t k = 0;
+  void *buf = NULL;
+  long n = 0;
+  if (fread(&k, sizeof(k), 1, f) == 1 && k == key && fseek(f, 0, SEEK_END) == 0 &&
+      (n = ftell(f)) > (long)sizeof(k) && n < (16L << 20) && fseek(f, (long)sizeof(k), SEEK_SET) == 0) {
+    *size = (size_t)n - sizeof(k);
+    buf = malloc(*size);
+    if (buf && fread(buf, 1, *size, f) != *size) {
+      free(buf);
+      buf = NULL;
+    }
+  }
+  fclose(f);
+  return buf;
+}
+
+static void cache_store(size_t index, uint64_t key, const void *code, size_t size) {
+  char path[CACHE_PATH_LEN];
+  cache_path(path, index, 1);
+  FILE *f = path[0] ? fopen(path, "wb") : NULL;
+  if (!f) return; /* read-only folder: compile every time */
+  const int ok = fwrite(&key, sizeof(key), 1, f) == 1 && fwrite(code, 1, size, f) == size;
+  if (fclose(f) != 0 || !ok) remove(path);
+}
+
+static int create_shader(Ctx *c, int kind, const void *code, SIZE_T size, void **slot) {
+  HRESULT hr;
+  if (kind == 0)
+    hr = ID3D11Device_CreateVertexShader(c->dev, code, size, NULL, (ID3D11VertexShader **)slot);
+  else if (kind == 1)
+    hr = ID3D11Device_CreatePixelShader(c->dev, code, size, NULL, (ID3D11PixelShader **)slot);
+  else
+    hr = ID3D11Device_CreateComputeShader(c->dev, code, size, NULL, (ID3D11ComputeShader **)slot);
+  return SUCCEEDED(hr);
+}
+
+static int create_shaders(Ctx *c) {
+  HMODULE dll = NULL;
+  PFN_D3DCompile fn = NULL; /* loaded only when a shader is not in the cache */
   static const struct { const char *src, *entry, *target; int kind; size_t off; } list[] = {
     { k_hlsl_vs,    "main",   "vs_5_0", 0, offsetof(Ctx, vs)        },
     { k_hlsl_scene, "main",   "ps_5_0", 1, offsetof(Ctx, ps_scene)  },
@@ -417,22 +635,33 @@ static int create_shaders(Ctx *c) {
   };
   int ok = 1;
   for (size_t i = 0; i < sizeof(list) / sizeof(list[0]) && ok; i++) {
+    void **slot = (void **)((char *)c + list[i].off);
+    const uint64_t key = shader_key(list[i].src, list[i].entry, list[i].target);
+    size_t cached_size = 0;
+    void *cached = cache_load(i, key, &cached_size);
+    if (cached) {
+      const int done = create_shader(c, list[i].kind, cached, cached_size, slot);
+      free(cached);
+      if (done) continue;
+    }
+    if (!fn) {
+      dll = LoadLibraryExA("d3dcompiler_47.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+      fn = dll ? (PFN_D3DCompile)(void *)GetProcAddress(dll, "D3DCompile") : NULL;
+      if (!fn) {
+        gs_log(c->st, "d3dcompiler_47.dll not found");
+        ok = 0;
+        break;
+      }
+    }
     ID3DBlob *b = compile(c, fn, list[i].src, list[i].entry, list[i].target);
     if (!b) { ok = 0; break; }
     const void *code = ID3D10Blob_GetBufferPointer(b);
     const SIZE_T size = ID3D10Blob_GetBufferSize(b);
-    void **slot = (void **)((char *)c + list[i].off);
-    HRESULT hr;
-    if (list[i].kind == 0)
-      hr = ID3D11Device_CreateVertexShader(c->dev, code, size, NULL, (ID3D11VertexShader **)slot);
-    else if (list[i].kind == 1)
-      hr = ID3D11Device_CreatePixelShader(c->dev, code, size, NULL, (ID3D11PixelShader **)slot);
-    else
-      hr = ID3D11Device_CreateComputeShader(c->dev, code, size, NULL, (ID3D11ComputeShader **)slot);
-    ok = SUCCEEDED(hr);
+    ok = create_shader(c, list[i].kind, code, size, slot);
+    if (ok) cache_store(i, key, code, size);
     REL(b);
   }
-  FreeLibrary(dll); /* the created shaders do not need the compiler */
+  if (dll) FreeLibrary(dll); /* the created shaders do not need the compiler */
   return ok;
 }
 
@@ -838,7 +1067,8 @@ static void update_hud(Ctx *c) {
 
 /* textured rectangle (x, y, w, h) of the window from srv */
 static void blit(Ctx *c, ID3D11ShaderResourceView *srv, int x, int y, int w, int h) {
-  float cb[4] = { 1.0f / (float)w, 1.0f / (float)h, (float)x, (float)y };
+  /* the constant buffer is 64 bytes: UpdateSubresource reads all of it */
+  float cb[16] = { 1.0f / (float)w, 1.0f / (float)h, (float)x, (float)y };
   set_cb(c, cb);
   D3D11_VIEWPORT vp = { (float)x, (float)y, (float)w, (float)h, 0, 1 };
   D3D11_RECT r = { x, y, x + w, y + h };

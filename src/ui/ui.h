@@ -13,6 +13,24 @@ static inline void nk_label_val(struct nk_context *ctx, const char *str,
         nk_label_colored(ctx, str, align, vc);
 }
 
+/* One-line label with coloured parts (ui/components/ui_rich.c). Markers in
+   the text switch the colour of what follows:
+     UI_V    the theme value colour vc (text colour when vc.a == 0)
+     UI_E    back to the text colour
+     UI_OK / UI_WARN / UI_BAD   green / orange / red status colours
+     UI_DIM  dimmed text (secondary details)
+   e.g. ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, "CPU temp: " UI_V "%d C" UI_DIM "  (max %d C)", t, m);
+   Keep a marker in its own literal (UI_V "1A", not "\x011A": a hex escape
+   would swallow the digits after it). */
+#define UI_V    "\x01"
+#define UI_E    "\x02"
+#define UI_BAD  "\x03"
+#define UI_WARN "\x04"
+#define UI_OK   "\x05"
+#define UI_DIM  "\x06"
+void ui_rich_label(struct nk_context *ctx, const char *s, nk_flags align, struct nk_color vc);
+void ui_rich_labelf(struct nk_context *ctx, nk_flags align, struct nk_color vc, const char *fmt, ...);
+
 #define TITLEBAR_H          28
 #define TITLEBAR_BTN_W      40
 #define TITLEBAR_THEMES_W   68   /* width of the "Themes" button */

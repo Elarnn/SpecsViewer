@@ -46,19 +46,19 @@ static double selected_duration_sec(const struct AppState *S) {
   return k_dur_sec[d];
 }
 
-static void status_line(struct nk_context *ctx, const StabUiState *u) {
+static void status_line(struct nk_context *ctx, const StabUiState *u, struct nk_color vc) {
   char el[16];
   fmt_hms(el, sizeof(el), u->elapsed_sec);
 
   switch (u->status) {
   case STAB_STATUS_PREPARING:
-    nk_label(ctx, "Status: preparing reference results...", NK_TEXT_LEFT);
+    nk_label(ctx, "Preparing reference results...", NK_TEXT_LEFT);
     break;
   case STAB_STATUS_RUNNING:
     if (u->total_errors > 0)
-      nk_label_colored(ctx, "Status: running, ERRORS DETECTED", NK_TEXT_LEFT, COL_BAD);
+      nk_label_colored(ctx, "Running: ERRORS DETECTED", NK_TEXT_LEFT, COL_BAD);
     else
-      nk_labelf(ctx, NK_TEXT_LEFT, "Status: running %s", stab_test_name(u->test));
+      ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, "Running: " UI_V "%s", stab_test_name(u->test));
     break;
   case STAB_STATUS_PASSED:
     if (u->whea_errors > 0)
@@ -79,7 +79,7 @@ static void status_line(struct nk_context *ctx, const StabUiState *u) {
     nk_label_colored(ctx, "Could not run the test, see the log", NK_TEXT_LEFT, COL_BAD);
     break;
   default:
-    nk_label(ctx, "Status: idle", NK_TEXT_LEFT);
+    nk_spacer(ctx); /* idle: nothing to report */
     break;
   }
 }
@@ -131,6 +131,7 @@ float ui_stability_group_height(const struct nk_context *ctx) {
 
 void ui_stability_group(struct nk_context *ctx, struct AppState *S) {
   StabUiState *u = &g_ui;   /* read by ui_stability_update() this frame */
+  const struct nk_color vc = theme_get_value_color((AppTheme)S->active_theme);
 
   const int bench_busy = (int)S->bench.running;
   const int ram_busy   = (int)S->ram.running;
@@ -191,7 +192,7 @@ void ui_stability_group(struct nk_context *ctx, struct AppState *S) {
   if (u->running) nk_widget_disable_end(ctx);
 
   nk_layout_row_dynamic(ctx, ROW_H, 1);
-  nk_label(ctx, stab_test_description(S->stab_test_sel), NK_TEXT_LEFT);
+  ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, UI_DIM "%s", stab_test_description(S->stab_test_sel));
 
   nk_layout_row_template_begin(ctx, 28);
   nk_layout_row_template_push_dynamic(ctx);
@@ -215,7 +216,7 @@ void ui_stability_group(struct nk_context *ctx, struct AppState *S) {
   nk_layout_row_dynamic(ctx, 6, 1);
   nk_spacer(ctx);
   nk_layout_row_dynamic(ctx, 20, 1);
-  status_line(ctx, u);
+  status_line(ctx, u, vc);
 
   {
     char el[16], du[16];
@@ -224,40 +225,42 @@ void ui_stability_group(struct nk_context *ctx, struct AppState *S) {
 
     nk_layout_row_dynamic(ctx, ROW_H, 2);
     if (u->duration_sec > 0.0 && u->status != STAB_STATUS_IDLE)
-      nk_labelf(ctx, NK_TEXT_LEFT, "Elapsed: %s / %s", el, du);
+      ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, "Elapsed: " UI_V "%s" UI_DIM " / %s", el, du);
     else
-      nk_labelf(ctx, NK_TEXT_LEFT, "Elapsed: %s", el);
+      ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, "Elapsed: " UI_V "%s", el);
     if (u->total_errors > 0)
-      nk_labelf_colored(ctx, NK_TEXT_LEFT, COL_BAD, "Calculation errors: %d", u->total_errors);
+      ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, "Calculation errors: " UI_BAD "%d", u->total_errors);
     else
-      nk_labelf(ctx, NK_TEXT_LEFT, "Calculation errors: 0   (%lld checks)", u->total_units);
+      ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, "Calculation errors: " UI_V "0" UI_DIM "   %lld checks",
+                     u->total_units);
 
     int t = S->snap.cpu_rt.cpu_temp;
     if (t > 0 && g_temp_max > 0)
-      nk_labelf(ctx, NK_TEXT_LEFT, "CPU temp: %d C   (max %d C)", t, g_temp_max);
+      ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, "CPU temp: " UI_V "%d C" UI_DIM "   max %d C", t, g_temp_max);
     else if (t > 0)
-      nk_labelf(ctx, NK_TEXT_LEFT, "CPU temp: %d C", t);
+      ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, "CPU temp: " UI_V "%d C", t);
     else
-      nk_label(ctx, "CPU temp: n/a", NK_TEXT_LEFT);
+      ui_rich_label(ctx, "CPU temp: " UI_DIM "n/a", NK_TEXT_LEFT, vc);
     if (u->whea_errors < 0)
-      nk_label(ctx, "WHEA errors: n/a", NK_TEXT_LEFT);
+      ui_rich_label(ctx, "WHEA errors: " UI_DIM "n/a", NK_TEXT_LEFT, vc);
     else if (u->whea_errors > 0)
-      nk_labelf_colored(ctx, NK_TEXT_LEFT, COL_WARN, "WHEA errors: %d", u->whea_errors);
+      ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, "WHEA errors: " UI_WARN "%d", u->whea_errors);
     else
-      nk_label(ctx, "WHEA errors: 0", NK_TEXT_LEFT);
+      ui_rich_label(ctx, "WHEA errors: " UI_V "0", NK_TEXT_LEFT, vc);
 
     double v = S->snap.cpu_rt.voltage;
     if (v > 0.0 && g_vid_max > 0.0)
-      nk_labelf(ctx, NK_TEXT_LEFT, "Core VID: %.3f V   (%.3f - %.3f)", v, g_vid_min, g_vid_max);
+      ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, "Core VID: " UI_V "%.3f V" UI_DIM "   %.3f - %.3f",
+                     v, g_vid_min, g_vid_max);
     else if (v > 0.0)
-      nk_labelf(ctx, NK_TEXT_LEFT, "Core VID: %.3f V", v);
+      ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, "Core VID: " UI_V "%.3f V", v);
     else
-      nk_label(ctx, "Core VID: n/a", NK_TEXT_LEFT);
+      ui_rich_label(ctx, "Core VID: " UI_DIM "n/a", NK_TEXT_LEFT, vc);
     if (S->snap.cpu_rt.cur_mhz > 0)
-      nk_labelf(ctx, NK_TEXT_LEFT, "Frequency: %d MHz   Load: %.0f%%",
-                S->snap.cpu_rt.cur_mhz, S->snap.cpu_rt.load);
+      ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, "Frequency: " UI_V "%d MHz" UI_E "   Load: " UI_V "%.0f%%",
+                     S->snap.cpu_rt.cur_mhz, S->snap.cpu_rt.load);
     else
-      nk_labelf(ctx, NK_TEXT_LEFT, "Load: %.0f%%", S->snap.cpu_rt.load);
+      ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, "Load: " UI_V "%.0f%%", S->snap.cpu_rt.load);
   }
 
   /* ── Per-thread map ───────────────────────────────────────────────────── */
@@ -277,11 +280,11 @@ void ui_stability_group(struct nk_context *ctx, struct AppState *S) {
         snprintf(core, sizeof(core), " [%c%d]", kind, c->core);
       }
       if (c->errors > 0)
-        nk_labelf_colored(ctx, NK_TEXT_LEFT, COL_BAD, "CPU %d%s: %d err", i, core, c->errors);
+        ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, "CPU %d" UI_DIM "%s" UI_E ": " UI_BAD "%d err", i, core, c->errors);
       else if (c->units > 0)
-        nk_labelf_colored(ctx, NK_TEXT_LEFT, COL_OK, "CPU %d%s: OK", i, core);
+        ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, "CPU %d" UI_DIM "%s" UI_E ": " UI_OK "OK", i, core);
       else
-        nk_labelf(ctx, NK_TEXT_LEFT, "CPU %d%s: -", i, core);
+        ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, UI_DIM "CPU %d%s: -", i, core); /* not tested yet */
     }
   }
 
@@ -289,7 +292,7 @@ void ui_stability_group(struct nk_context *ctx, struct AppState *S) {
   section_label(ctx, "Log:");
   nk_layout_row_dynamic(ctx, LOG_H, 1);
   if (u->log_n == 0)
-    nk_label(ctx, "Errors and events of the test appear here.", NK_TEXT_LEFT);
+    ui_rich_label(ctx, UI_DIM "Errors and events of the test appear here.", NK_TEXT_LEFT, vc);
   for (int i = 0; i < u->log_n; i++) {
     const char *line = u->log[i];
     if (strstr(line, "mismatch") || strstr(line, "differ") || strstr(line, "with "))

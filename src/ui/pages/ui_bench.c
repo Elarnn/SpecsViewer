@@ -40,7 +40,7 @@ static void push_disabled_btn_style(struct nk_context *ctx,
 /* default_ref_tp: throughput of the fallback scale when no reference selected */
 static void bench_draw_compare_chart(struct nk_context *ctx, const char *title,
                                      const BenchTestResult *res, int has_ref,
-                                     double default_ref_tp) {
+                                     double default_ref_tp, struct nk_color vc) {
   /* Row 1: title */
   nk_layout_row_dynamic(ctx, 22, 1);
   nk_label(ctx, title, NK_TEXT_LEFT);
@@ -86,26 +86,26 @@ static void bench_draw_compare_chart(struct nk_context *ctx, const char *title,
   /* Row 3: stats (2 cols: CPU% vs reference left, score right) */
   nk_layout_row_dynamic(ctx, 18, 2);
   if (has_ref && res->relative > 0.0)
-    nk_labelf(ctx, NK_TEXT_LEFT, "CPU: %.0f%% of reference", res->relative * 100.0);
+    ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, UI_V "%.0f%%" UI_E " of reference", res->relative * 100.0);
   else
     nk_spacer(ctx);
   if (res->throughput > 0.0)
-    nk_labelf(ctx, NK_TEXT_RIGHT, "Score: %.0f pts", res->throughput);
+    ui_rich_labelf(ctx, NK_TEXT_RIGHT, vc, "Score: " UI_V "%.0f" UI_E " pts", res->throughput);
   else
-    nk_label(ctx, "Score: -", NK_TEXT_RIGHT);
+    ui_rich_label(ctx, "Score: " UI_DIM "-", NK_TEXT_RIGHT, vc);
 
   /* Row 4: per sub-test points (1000 = calibration CPU, single thread) */
   nk_layout_row_dynamic(ctx, 16, 1);
   if (res->sub_done > 0) {
-    char line[192];
+    char line[256];
     int  pos = 0;
     for (int i = 0; i < res->sub_done && i < BENCH_SUBTESTS; i++) {
-      int n = snprintf(line + pos, sizeof(line) - (size_t)pos, "%s%s %.0f",
-                       i ? "   " : "", bench_subtest_name(i), res->sub_pts[i]);
+      int n = snprintf(line + pos, sizeof(line) - (size_t)pos, UI_DIM "%s%s " UI_V "%.0f",
+                       i ? "    " : "", bench_subtest_name(i), res->sub_pts[i]);
       if (n < 0 || pos + n >= (int)sizeof(line)) break;
       pos += n;
     }
-    nk_label(ctx, line, NK_TEXT_CENTERED);
+    ui_rich_label(ctx, line, NK_TEXT_CENTERED, vc);
   } else {
     nk_spacer(ctx);
   }
@@ -114,15 +114,15 @@ static void bench_draw_compare_chart(struct nk_context *ctx, const char *title,
 /* "Your processor", the reference selector and the reference score. The score
    row is always reserved so the charts below never shift. */
 static void bench_draw_reference_rows(struct nk_context *ctx, const struct AppState *S,
-                                      int running) {
+                                      int running, struct nk_color vc) {
   nk_layout_row_template_begin(ctx, 26);
   nk_layout_row_template_push_static(ctx, 140);
   nk_layout_row_template_push_dynamic(ctx);
   nk_layout_row_template_end(ctx);
 
   nk_label(ctx, "Your processor:", NK_TEXT_LEFT);
-  nk_label(ctx, S->snap.data.cpu.model[0] ? S->snap.data.cpu.model : "-",
-           NK_TEXT_CENTERED);
+  nk_label_val(ctx, S->snap.data.cpu.model[0] ? S->snap.data.cpu.model : "-",
+               NK_TEXT_CENTERED, vc);
 
   nk_label(ctx, "Reference CPU:", NK_TEXT_LEFT);
 
@@ -148,9 +148,9 @@ static void bench_draw_reference_rows(struct nk_context *ctx, const struct AppSt
   const BenchReference *curr_ref = (selected >= 0) ? bench_ref_get(selected) : NULL;
   nk_layout_row_dynamic(ctx, 18, 1);
   if (curr_ref)
-    nk_labelf(ctx, NK_TEXT_LEFT,
-              "Reference score: single %.0f pts, multi %.0f pts",
-              curr_ref->single_throughput, curr_ref->multi_throughput);
+    ui_rich_labelf(ctx, NK_TEXT_LEFT, vc,
+                   "Reference score:   single " UI_V "%.0f" UI_E "   multi " UI_V "%.0f" UI_E " pts",
+                   curr_ref->single_throughput, curr_ref->multi_throughput);
   else
     nk_spacer(ctx);
 }
@@ -162,6 +162,7 @@ static int g_gpu_section_collapsed = 0;
 void ui_page_bench(struct nk_context *ctx, const struct AppState *S) {
   struct AppState *M = (struct AppState *)S;
   BenchSubmitStatus submit_st = (BenchSubmitStatus)M->bench_sync.submit_status;
+  const struct nk_color vc = theme_get_value_color((AppTheme)S->active_theme);
   BenchUiState st;
   memset(&st, 0, sizeof(st));
 
@@ -212,7 +213,7 @@ void ui_page_bench(struct nk_context *ctx, const struct AppState *S) {
                      NK_WINDOW_TITLE | NK_WINDOW_BORDER | NK_WINDOW_NO_SCROLLBAR)) {
 
     /* ── Processor and reference (the charts compare against it) ────────── */
-    bench_draw_reference_rows(ctx, S, st.running);
+    bench_draw_reference_rows(ctx, S, st.running, vc);
 
     nk_layout_row_dynamic(ctx, 6, 1);
     nk_spacer(ctx);
@@ -240,14 +241,14 @@ void ui_page_bench(struct nk_context *ctx, const struct AppState *S) {
       if (p < 0.0) p = 0.0;
       if (p > 1.0) p = 1.0;
       if (st.subtest >= 0)
-        nk_labelf(ctx, NK_TEXT_LEFT,
-                  " Progress: %.0f%%  (%.1f / %.0f sec)   %d/%d %s",
-                  p * 100.0, st.elapsed_sec, phase_dur,
-                  st.subtest + 1, BENCH_SUBTESTS, sub);
+        ui_rich_labelf(ctx, NK_TEXT_LEFT, vc,
+                       " Progress: " UI_V "%.0f%%" UI_DIM "   %.1f / %.0f s" UI_E "    %d/%d " UI_V "%s",
+                       p * 100.0, st.elapsed_sec, phase_dur,
+                       st.subtest + 1, BENCH_SUBTESTS, sub);
       else
-        nk_labelf(ctx, NK_TEXT_LEFT,
-                  " Progress: %.0f%%  (%.1f / %.0f sec)",
-                  p * 100.0, st.elapsed_sec, phase_dur);
+        ui_rich_labelf(ctx, NK_TEXT_LEFT, vc,
+                       " Progress: " UI_V "%.0f%%" UI_DIM "   %.1f / %.0f s",
+                       p * 100.0, st.elapsed_sec, phase_dur);
     } else {
       nk_spacer(ctx);
     }
@@ -258,12 +259,12 @@ void ui_page_bench(struct nk_context *ctx, const struct AppState *S) {
     BenchReference def_ref;
     bench_get_default_ref(&def_ref);
 
-    bench_draw_compare_chart(ctx, "Multithread (all cores)", &st.multi,  has_ref_now, def_ref.multi_throughput);
+    bench_draw_compare_chart(ctx, "Multithread (all cores)", &st.multi,  has_ref_now, def_ref.multi_throughput, vc);
 
     nk_layout_row_dynamic(ctx, 8, 1);
     nk_spacer(ctx);
 
-    bench_draw_compare_chart(ctx, "Single-thread",           &st.single, has_ref_now, def_ref.single_throughput);
+    bench_draw_compare_chart(ctx, "Single-thread",           &st.single, has_ref_now, def_ref.single_throughput, vc);
 
     nk_layout_row_dynamic(ctx, 8, 1);
     nk_spacer(ctx);
