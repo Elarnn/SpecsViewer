@@ -15,6 +15,7 @@ typedef struct {
     char dl_error[256];
     char release_body[8192];
     HANDLE thread;
+    volatile LONG launched; /* 1 = the updater was started; it kills the app */
 } UpdateState;
 
 void update_check_start(UpdateState *us);

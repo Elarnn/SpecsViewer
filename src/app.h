@@ -81,6 +81,11 @@ struct AppState {
 
   char title[64];
 
+  // ====== Background mode (tray) ======
+  int hidden;          /* 1 = window closed to the tray, still running */
+  int quit;            /* 1 = "Exit" chosen in the tray menu */
+  int tray_hint_shown; /* the "still running" notification was shown (config) */
+
   int   active_theme;       /* AppTheme — runtime selected theme */
   int   theme_panel_open;   /* 1 = panel opening/open */
   float theme_panel_anim;   /* 0.0 closed → 1.0 fully open */

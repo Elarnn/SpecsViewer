@@ -94,6 +94,8 @@ When several graphics adapters are present (for example an integrated GPU next t
 
 The **Sensors** page draws live graphs of CPU and GPU load and temperature and RAM usage. **Show overlay** puts a transparent, click-through, always-on-top widget with these metrics in the corner of the screen, on top of games in fullscreen-optimized mode; **Advanced information** adds small load graphs to it.
 
+Closing the window does not quit SpecsViewer: it keeps running in the background with an icon among the hidden tray icons, so the overlay and running tests carry on. Click the icon to open the window again; right-click it to toggle the overlay or to exit. Launching SpecsViewer again (from a shortcut, for example) brings up the running window instead of starting a second copy.
+
 ---
 
 ### Benchmark

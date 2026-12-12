@@ -32,6 +32,8 @@ void config_load(struct AppState *S) {
             S->update_dont_ask = v ? 1 : 0;
         if (sscanf(line, "dont_ask_usermode=%d", &v) == 1)
             S->usermode_warn_dont_ask = v ? 1 : 0;
+        if (sscanf(line, "tray_hint_shown=%d", &v) == 1)
+            S->tray_hint_shown = v ? 1 : 0;
         if (sscanf(line, "cpu_sel=%d", &v) == 1 &&
             v >= 0 && v < MAX_CPU_DEVICES)
             S->pref_cpu_sel = v;
@@ -86,6 +88,7 @@ void config_save(const struct AppState *S) {
     fprintf(f, "theme=%d\n",              S->active_theme);
     fprintf(f, "dont_ask_update=%d\n",   S->update_dont_ask);
     fprintf(f, "dont_ask_usermode=%d\n", S->usermode_warn_dont_ask);
+    fprintf(f, "tray_hint_shown=%d\n",   S->tray_hint_shown);
     fprintf(f, "cpu_sel=%d\n",           S->pref_cpu_sel);
     fprintf(f, "gpu_sel=%d\n",           S->pref_gpu_sel);
     fprintf(f, "stab_test=%d\n",         S->stab_test_sel);

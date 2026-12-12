@@ -401,7 +401,8 @@ static DWORD WINAPI download_updater_worker(LPVOID param) {
     }
 
     /* 7. Launch updater immediately */
-    ShellExecuteA(NULL, "open", ctx->exe_path, NULL, NULL, SW_SHOWNORMAL);
+    if ((INT_PTR)ShellExecuteA(NULL, "open", ctx->exe_path, NULL, NULL, SW_SHOWNORMAL) > 32)
+        InterlockedExchange(&us->launched, 1);
     InterlockedExchange(&us->state, UPDATE_AVAILABLE);
     free(ctx);
     return 0;

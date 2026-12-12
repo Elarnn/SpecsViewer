@@ -5,6 +5,7 @@
 #include "config.h"
 #include "update/update_dialog.h"
 #include "net/bench_sync.h"
+#include "app_tray.h"
 #include <stdio.h>
 
 #define FAIL(MSG) \
@@ -104,6 +105,7 @@ int app_init(struct AppState *S, int w, int h, const char *title) {
     update_check_start(&S->updater);
     bench_sync_fetch_refs(&S->bench_sync);
 
+    tray_init(S);
     glfwShowWindow(S->window);
     return 1;
 }
@@ -123,7 +125,38 @@ void app_frame(struct AppState *S) {
             update_launch_updater(&S->updater);
     }
 
+    /* the updater is running and force-kills us (taskkill /f): leave on our
+       own first, so the settings are saved and no dead tray icon stays */
+    if (S->updater.launched) {
+        S->quit = 1;
+        return;
+    }
+
+    /* closed to the tray: keep the sensors, the GPU test watch and the
+       overlay going, draw nothing (a hidden window does not wait for the
+       vsync, so wait for messages instead of spinning) */
+    if (S->hidden) {
+        glfwWaitEventsTimeout(0.1);
+        glfwSetWindowShouldClose(S->window, 0);
+        if (S->hidden) {
+            backend_poll_all_gpus(&S->backend, (S->overlay_enabled && S->overlay.visible) ||
+                                                   ui_gpu_stress_needs_all_gpus(S));
+            backend_read(&S->backend, &S->snap);
+            ui_gpu_stress_update(S);
+            sensors_update_graphs(S);
+            if (S->overlay_enabled && S->overlay.hwnd)
+                overlay_frame(&S->overlay, &S->snap, S->window);
+            return;
+        }
+    }
+
     glfwPollEvents();
+    /* the close button and Alt+F4 hide the window, the tray menu quits */
+    if (glfwWindowShouldClose(S->window)) {
+        glfwSetWindowShouldClose(S->window, 0);
+        app_window_hide(S);
+        return;
+    }
     nk_glfw3_new_frame(&S->nkglfw);
 
     /* the overlay shows every discrete GPU, the GPU test reads the card it
@@ -143,6 +176,9 @@ void app_frame(struct AppState *S) {
 }
 
 void app_shutdown(struct AppState *S) {
+    /* stopping the workers takes a moment: disappear at once */
+    if (S->window) glfwHideWindow(S->window);
+    tray_shutdown();
     config_save(S);
     ui_icons_free(S);
 
