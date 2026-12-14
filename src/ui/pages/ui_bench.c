@@ -308,7 +308,7 @@ void ui_page_bench(struct nk_context *ctx, const struct AppState *S) {
     if (submit_st == BENCH_SUBMIT_PENDING) {
       nk_label(ctx, "Submitting...", NK_TEXT_CENTERED);
     } else if (submit_st == BENCH_SUBMIT_OK) {
-      nk_label(ctx, "Submitted!", NK_TEXT_CENTERED);
+      nk_label(ctx, "Submitted", NK_TEXT_CENTERED);
     } else if (can_submit) {
       const char *lbl = (submit_st == BENCH_SUBMIT_ERROR)
                         ? "Retry submit" : "Submit to server";

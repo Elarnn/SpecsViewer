@@ -85,14 +85,12 @@ void ui_ram_stress_update(struct AppState *S) {
 float ui_ram_stress_group_height(const struct nk_context *ctx) {
   const RamUiState *u = &g_ui;
   const float sy = ctx->style.window.spacing.y;
-  const int log_rows = u->log_n > 0 ? u->log_n : 1;
   const struct nk_user_font *font = ctx->style.font;
   return (font ? font->height : 14.0f) + 4.0f * 4.0f         /* title bar      */
        + 2.0f * ctx->style.window.group_padding.y
-       + 2.0f * (24 + sy) + (ROW_H + sy) + (28 + sy)          /* settings       */
+       + 2.0f * (24 + sy) + (28 + sy)                         /* settings       */
        + (6 + sy) + (20 + sy) + 3.0f * (ROW_H + sy)           /* status         */
-       + (6 + sy) + (ROW_H + sy)                              /* log title      */
-       + (float)log_rows * (LOG_H + sy)                       /* log            */
+       + (u->log_n > 0 ? (6 + sy) + (float)u->log_n * (LOG_H + sy) : 0.0f) /* log */
        + 4.0f;
 }
 
@@ -169,9 +167,6 @@ void ui_ram_stress_group(struct nk_context *ctx, struct AppState *S) {
 
   if (u->running) nk_widget_disable_end(ctx);
 
-  nk_layout_row_dynamic(ctx, ROW_H, 1);
-  ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, UI_DIM "%s", ram_test_description(S->ram_test_sel));
-
   nk_layout_row_template_begin(ctx, 28);
   nk_layout_row_template_push_dynamic(ctx);
   nk_layout_row_template_push_static(ctx, 155);
@@ -240,13 +235,11 @@ void ui_ram_stress_group(struct nk_context *ctx, struct AppState *S) {
   }
 
   /* ── Log (last in the group; grows up to RAM_LOG_LINES rows) ─────────── */
-  nk_layout_row_dynamic(ctx, 6, 1);
-  nk_spacer(ctx);
-  nk_layout_row_dynamic(ctx, ROW_H, 1);
-  nk_label(ctx, "Log:", NK_TEXT_LEFT);
-  nk_layout_row_dynamic(ctx, LOG_H, 1);
-  if (u->log_n == 0)
-    ui_rich_label(ctx, UI_DIM "Memory errors and events of the test appear here.", NK_TEXT_LEFT, vc);
+  if (u->log_n > 0) {
+    nk_layout_row_dynamic(ctx, 6, 1);
+    nk_spacer(ctx);
+    nk_layout_row_dynamic(ctx, LOG_H, 1);
+  }
   for (int i = 0; i < u->log_n; i++) {
     const char *line = u->log[i];
     if (strstr(line, "wrong") || strstr(line, "with ") || strstr(line, "Could not") ||

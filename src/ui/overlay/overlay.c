@@ -1,4 +1,5 @@
 #include "overlay.h"
+#include "core/fps/fps_etw.h"
 #include <string.h>
 #include <stdio.h>
 #include <wchar.h>
@@ -26,7 +27,7 @@
 #define GR_GAP        5
 #define GR_PAD        8   /* top/bottom padding of graph section */
 
-#define OVL_MAX_ROWS (2 + MAX_GPU_DEVICES)
+#define OVL_MAX_ROWS (3 + MAX_GPU_DEVICES) /* FPS, CPU, GPUs, RAM */
 
 /* labels: light blue, apart from the green / yellow / red of the values */
 #define COL_LABEL_TXT RGB(110, 200, 255)
@@ -44,6 +45,41 @@ static COLORREF cr_temp(int c) {
     if (c >= 85) return RGB(220,  60,  60);
     if (c >= 65) return RGB(230, 180,  60);
     return              RGB( 80, 210, 120);
+}
+
+/* frame rate: 60+ smooth, 30+ playable */
+static COLORREF cr_fps(double fps) {
+    if (fps >= 60.0) return RGB( 80, 210, 120);
+    if (fps >= 30.0) return RGB(230, 180,  60);
+    return                  RGB(220,  60,  60);
+}
+
+/* The process whose frame rate is shown: the one owning the foreground
+   window, like FRAPS. Not SpecsViewer itself and not the desktop. */
+static DWORD fps_target_pid(void) {
+    static DWORD cached_pid;
+    static int   cached_ok;
+    HWND fg = GetForegroundWindow();
+    DWORD pid = 0;
+    if (!fg) return 0;
+    GetWindowThreadProcessId(fg, &pid);
+    if (!pid || pid == GetCurrentProcessId()) return 0;
+    if (pid != cached_pid) {
+        cached_pid = pid;
+        cached_ok  = 1;
+        HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+        if (h) {
+            WCHAR path[MAX_PATH];
+            DWORD n = MAX_PATH;
+            if (QueryFullProcessImageNameW(h, 0, path, &n)) {
+                const WCHAR *name = wcsrchr(path, L'\\');
+                name = name ? name + 1 : path;
+                if (_wcsicmp(name, L"explorer.exe") == 0) cached_ok = 0;
+            }
+            CloseHandle(h);
+        }
+    }
+    return cached_ok ? pid : 0;
 }
 
 static int text_section_h(int n) {
@@ -191,12 +227,14 @@ void overlay_show(OverlayState *o) {
     if (!o->hwnd) return;
     ShowWindow(o->hwnd, SW_SHOWNOACTIVATE);
     o->visible = 1;
+    fps_start(); /* listens to Present events only while the overlay is up */
 }
 
 void overlay_hide(OverlayState *o) {
     if (!o->hwnd) return;
     ShowWindow(o->hwnd, SW_HIDE);
     o->visible = 0;
+    fps_stop();
 }
 
 /* one text row: label, value (coloured), optional temperature */
@@ -222,6 +260,21 @@ void overlay_frame(OverlayState *o, const Snapshot *snap, struct GLFWwindow *mai
     OvlRow rows[OVL_MAX_ROWS];
     int n_rows = 0;
     memset(rows, 0, sizeof(rows));
+
+    /* FPS of the game in front, while it draws frames */
+    {
+        double fps, frame_ms;
+        const DWORD pid = fps_target_pid();
+        if (pid && fps_read(pid, &fps, &frame_ms)) {
+            OvlRow *r = &rows[n_rows++];
+            wcscpy(r->label, L"FPS");
+            swprintf(r->value, 32, L"%.0f", fps);
+            r->value_c = cr_fps(fps);
+            swprintf(r->temp, 16, L"%.1f ms", frame_ms);
+            r->temp_c = COL_LABEL_TXT;
+            r->graph  = NULL; /* no load graph */
+        }
+    }
 
     {
         OvlRow *r = &rows[n_rows++];
@@ -286,8 +339,12 @@ void overlay_frame(OverlayState *o, const Snapshot *snap, struct GLFWwindow *mai
         r->graph   = &o->g_ram;
     }
 
+    int n_graphs = 0;
     for (int i = 0; i < n_rows; i++)
-        graph_push(rows[i].graph, (float)rows[i].graph_v);
+        if (rows[i].graph) {
+            graph_push(rows[i].graph, (float)rows[i].graph_v);
+            n_graphs++;
+        }
 
     /* ── measure: columns follow the real text width ───────────────── */
     SetBkMode(o->hdc_mem, TRANSPARENT);
@@ -300,6 +357,8 @@ void overlay_frame(OverlayState *o, const Snapshot *snap, struct GLFWwindow *mai
         if (w > w_value) w_value = w;
         if (rows[i].temp[0]) {
             w = text_w(o->hdc_mem, L"100°C");
+            if (w > w_temp) w_temp = w;
+            w = text_w(o->hdc_mem, rows[i].temp);
             if (w > w_temp) w_temp = w;
         }
     }
@@ -320,7 +379,7 @@ void overlay_frame(OverlayState *o, const Snapshot *snap, struct GLFWwindow *mai
         if (gw > width) width = gw;
     }
 
-    const int need_h = total_h(n_rows, o->advanced, n_rows);
+    const int need_h = total_h(n_rows, o->advanced, n_graphs);
     if (need_h != o->height || width != o->width) {
         rebuild_dib(o, width, need_h);
         SetWindowPos(o->hwnd, NULL, 0, 0, width, need_h,
@@ -351,8 +410,9 @@ void overlay_frame(OverlayState *o, const Snapshot *snap, struct GLFWwindow *mai
         const int base = text_section_h(n_rows) + GR_PAD;
         WCHAR buf[16];
 
-        for (int i = 0; i < n_rows; i++) {
-            const int gy = base + i * (GR_H + GR_GAP);
+        for (int i = 0, gi = 0; i < n_rows; i++) {
+            if (!rows[i].graph) continue;
+            const int gy = base + (gi++) * (GR_H + GR_GAP);
             const COLORREF c = cr_load(rows[i].graph_v);
             wdraw(o->hdc_mem, H_PAD, gy + sty, rows[i].label, COL_LABEL_TXT);
             draw_graph(o, gx_graph, gy, GR_W, GR_H, rows[i].graph, c);
@@ -378,6 +438,7 @@ void overlay_frame(OverlayState *o, const Snapshot *snap, struct GLFWwindow *mai
 }
 
 void overlay_shutdown(OverlayState *o) {
+    fps_stop();
     if (!o->hwnd) return;
     ShowWindow(o->hwnd, SW_HIDE);
     if (o->hfont_small)  { DeleteObject(o->hfont_small);   o->hfont_small = NULL; }

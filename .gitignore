@@ -1,6 +1,7 @@
 # Игнорировать CMake build
 build/
-build*/        
+build*/
+server/     
 
 # Игнорировать бинарники
 *.exe

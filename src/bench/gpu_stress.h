@@ -22,6 +22,16 @@
 
 #include <windows.h>
 
+/* Why a benchmark score is not comparable (GpuStressUi.limits): the card
+   did not run at its normal speed. Such a score is shown but not submitted. */
+#define GPUS_LIMIT_BATTERY  0x01  /* laptop on battery during the run          */
+#define GPUS_LIMIT_SAVER    0x02  /* energy / battery saver on                  */
+#define GPUS_LIMIT_ECO      0x04  /* power mode "best power efficiency" or the
+                                     "Power saver" plan                         */
+#define GPUS_LIMIT_LOAD     0x08  /* GPU not fully loaded: frame rate capped by
+                                     V-Sync, a frame limiter, Battery Boost...  */
+#define GPUS_MIN_BENCH_LOAD 85.0  /* % average load below which the FPS was capped */
+
 #define GPUS_LOG_LINES 8
 #define GPUS_LOG_LEN   128
 
@@ -88,7 +98,11 @@ typedef struct GpuStressState {
   long long vram_errors;          /* wrong VRAM words                     */
   unsigned long long vram_tested_mb;
   char   adapter[128];
+  int    vram_mb;                 /* dedicated video memory of the adapter */
   int    bench_phase;             /* 0 warm-up, 1 measuring               */
+  int    limits;                  /* GPUS_LIMIT_* seen while measuring    */
+  double load_sum;                /* GPU load samples while measuring     */
+  int    load_n;
 
   char log[GPUS_LOG_LINES][GPUS_LOG_LEN];
   int  log_count;
@@ -108,6 +122,9 @@ typedef struct GpuStressUi {
   unsigned long long vram_tested_mb;
   int    bench_phase;
   char   adapter[128];
+  int    vram_mb;
+  int    limits;                  /* GPUS_LIMIT_*: score not comparable */
+  double load_avg;                /* average GPU load while measuring, < 0 = n/a */
   LUID   run_luid;                /* adapter the test runs on */
   int    run_has_luid;
   int    log_n;
@@ -116,6 +133,10 @@ typedef struct GpuStressUi {
 
 #define GPUS_BENCH_WARMUP_SEC  5.0
 #define GPUS_BENCH_SEC        60.0
+/* Version of the benchmark scene, sent with the score ("bench_version").
+   Bump it whenever the scene or the run changes: scores of another scene are
+   in other units and the server keeps them apart. */
+#define GPUS_BENCH_SCENE_VERSION 1
 
 void gpu_stress_init(GpuStressState *st);
 void gpu_stress_shutdown(GpuStressState *st);

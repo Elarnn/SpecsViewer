@@ -13,8 +13,13 @@
 #define GLFW_EXPOSE_NATIVE_WIN32
 #include <GLFW/glfw3native.h>
 
+/* test builds may set their own names to run next to the installed program */
+#ifndef TRAY_CLASS
 #define TRAY_CLASS     L"SpecsViewer.Tray"
+#endif
+#ifndef INSTANCE_MUTEX
 #define INSTANCE_MUTEX L"Local\\SpecsViewer.Instance"
+#endif
 
 #define WM_SV_TRAY     (WM_APP + 1)  /* tray icon callback        */
 #define WM_SV_ACTIVATE (WM_APP + 2)  /* a second launch: show up  */

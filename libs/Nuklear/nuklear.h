@@ -25080,7 +25080,19 @@ nk_draw_checkbox(struct nk_command_buffer *out,
     if (active) {
         if (cursor->type == NK_STYLE_ITEM_IMAGE)
             nk_draw_image(out, *cursors, &cursor->data.image, nk_rgb_factor(nk_white, style->color_factor));
-        else nk_fill_rect(out, *cursors, 0, cursor->data.color);
+        else {
+            /* SpecsViewer patch: a check mark instead of a filled square.
+               One polyline, so the bend gets a proper joint; anti-aliased by
+               the renderer; dimmed like the box when the widget is disabled.
+               Drawn in the selector (the cursor rect is too small for it). */
+            const struct nk_rect b = nk_shrink_rect(*selector, style->border);
+            const float th = NK_MAX(1.5f, b.w * 0.14f);
+            float pts[6];
+            pts[0] = b.x + b.w * 0.20f; pts[1] = b.y + b.h * 0.52f;
+            pts[2] = b.x + b.w * 0.42f; pts[3] = b.y + b.h * 0.74f;
+            pts[4] = b.x + b.w * 0.80f; pts[5] = b.y + b.h * 0.28f;
+            nk_stroke_polyline(out, pts, 3, th, nk_rgb_factor(cursor->data.color, style->color_factor));
+        }
     }
 }
 NK_LIB void

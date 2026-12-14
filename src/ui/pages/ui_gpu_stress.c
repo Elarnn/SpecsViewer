@@ -36,6 +36,14 @@ static int    g_temp_max = -1;
 static double g_power_max = 0.0;
 static int    g_was_running = 0;
 
+/* server reference list (bench_sync owns it) and the card compared against:
+   -2 = not chosen yet (the same model as the card under test, if listed),
+   -1 = none */
+static const GpuReference *g_refs;
+static int  g_refs_n;
+static int  g_ref_sel = -2;
+static char g_ref_auto_for[128];   /* adapter the automatic choice was made for */
+
 static void fmt_hms(char *out, size_t n, double sec) {
   unsigned t = sec > 0.0 ? (unsigned)sec : 0u;
   snprintf(out, n, "%02u:%02u:%02u", t / 3600u, (t / 60u) % 60u, t % 60u);
@@ -95,11 +103,69 @@ static const GpuRuntime *test_gpu_rt(const struct AppState *S) {
   return NULL;
 }
 
+/* GPU name as the server keys it (normalizeGpu in the Worker): no (R)/(TM)/(C),
+   no stand-alone "tm"/"r", only [a-z0-9 .+-], single spaces, lower case. */
+static void gpu_key(const char *in, char *out, size_t sz) {
+  char tmp[160];
+  size_t n = 0;
+  for (const char *p = in; *p && n + 1 < sizeof(tmp);) {
+    if (p[0] == '(') {
+      const char *m = NULL;
+      if (!_strnicmp(p, "(R)", 3) || !_strnicmp(p, "(C)", 3)) m = p + 3;
+      else if (!_strnicmp(p, "(TM)", 4)) m = p + 4;
+      if (m) { p = m; continue; }
+    }
+    char c = *p++;
+    if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+    if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '+' || c == '-'))
+      c = ' ';
+    tmp[n++] = c;
+  }
+  tmp[n] = '\0';
+
+  /* words, without "tm" / "r", joined by single spaces */
+  size_t o = 0;
+  if (sz) out[0] = '\0';
+  for (char *w = strtok(tmp, " "); w; w = strtok(NULL, " ")) {
+    if (!strcmp(w, "tm") || !strcmp(w, "r")) continue;
+    size_t wl = strlen(w);
+    if (o + wl + (o ? 1 : 0) + 1 > sz) break;
+    if (o) out[o++] = ' ';
+    memcpy(out + o, w, wl);
+    o += wl;
+    out[o] = '\0';
+  }
+}
+
+/* the reference list arrives once from the server; the default choice is the
+   model of the card the benchmark ran on */
+static void refs_update(struct AppState *S, const GpuStressUi *u) {
+  if (!g_refs && InterlockedCompareExchange(&S->bench_sync.gpu_refs_ready, 0, 0) == 1) {
+    g_refs   = S->bench_sync.gpu_refs;
+    g_refs_n = S->bench_sync.gpu_refs_count;
+    if (g_ref_sel == -2) g_ref_auto_for[0] = '\0';
+  }
+  if (!g_refs || g_ref_sel != -2 || !u->adapter[0] || !strcmp(g_ref_auto_for, u->adapter))
+    return;
+  snprintf(g_ref_auto_for, sizeof(g_ref_auto_for), "%s", u->adapter);
+  char mine[160], key[160];
+  gpu_key(u->adapter, mine, sizeof(mine));
+  for (int i = 0; i < g_refs_n && mine[0]; i++) {
+    gpu_key(g_refs[i].gpu_name, key, sizeof(key));
+    if (!strcmp(key, mine)) { g_ref_sel = i; return; }
+  }
+}
+
+static const GpuReference *selected_ref(void) {
+  return (g_refs && g_ref_sel >= 0 && g_ref_sel < g_refs_n) ? &g_refs[g_ref_sel] : NULL;
+}
+
 /* every frame, also while the section is collapsed: state, sensors pushed to
    the test window, extremes and the temperature limit */
 void ui_gpu_stress_update(struct AppState *S) {
   GpuStressUi *u = &g_ui;
   gpu_stress_read_ui(&S->gpus, u);
+  refs_update(S, u);
 
   if (u->running && !g_was_running) { g_temp_max = -1; g_power_max = 0.0; }
   g_was_running = u->running;
@@ -168,19 +234,142 @@ static void status_line(struct nk_context *ctx, const GpuStressUi *u, struct nk_
   }
 }
 
+/* Why the score is not comparable with other cards, or NULL. */
+static const char *limit_reason(const GpuStressUi *u, char *buf, size_t sz) {
+  if (u->limits & GPUS_LIMIT_BATTERY)
+    return "the laptop ran on battery: plug in the charger and run again";
+  if (u->limits & GPUS_LIMIT_SAVER)
+    return "energy saver was on: turn it off and run again";
+  if (u->limits & GPUS_LIMIT_ECO)
+    return "power mode was \"Best power efficiency\": set Balanced or Best performance";
+  if (u->limits & GPUS_LIMIT_LOAD) {
+    snprintf(buf, sz, "GPU load only %.0f%%: the frame rate was capped "
+                      "(V-Sync, a frame limiter, Battery Boost?)", u->load_avg);
+    return buf;
+  }
+  return NULL;
+}
+
+/* "Submit to server" under the benchmark score. A run with calculation
+   errors computed wrong frames: it is never submitted. */
+static void ui_gpu_submit_row(struct nk_context *ctx, struct AppState *S,
+                              const GpuStressUi *u, struct nk_color vc) {
+  char msg[160], why[128];
+  const BenchSubmitStatus st = bench_sync_gpu_status(&S->bench_sync, msg, sizeof(msg));
+  const int clean = u->core_errors == 0 && u->vram_errors == 0 && u->frames > 0;
+
+  nk_layout_row_template_begin(ctx, 28);
+  nk_layout_row_template_push_static(ctx, 170);
+  nk_layout_row_template_push_dynamic(ctx);
+  nk_layout_row_template_end(ctx);
+
+  if (st == BENCH_SUBMIT_PENDING) {
+    nk_widget_disable_begin(ctx);
+    nk_button_label(ctx, "Submitting...");
+    nk_widget_disable_end(ctx);
+    nk_spacer(ctx);
+  } else if (st == BENCH_SUBMIT_OK) {
+    nk_widget_disable_begin(ctx);
+    nk_button_label(ctx, "Submitted");
+    nk_widget_disable_end(ctx);
+    nk_spacer(ctx);
+  } else if (clean && limit_reason(u, why, sizeof(why))) {
+    /* a slowed-down card would drag its average down on the server */
+    nk_widget_disable_begin(ctx);
+    nk_button_label(ctx, "Submit to server");
+    nk_widget_disable_end(ctx);
+    ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, UI_WARN " Not comparable:" UI_DIM " %s", why);
+  } else if (!clean) {
+    nk_widget_disable_begin(ctx);
+    nk_button_label(ctx, "Submit to server");
+    nk_widget_disable_end(ctx);
+    ui_rich_label(ctx, UI_BAD " Error:" UI_DIM " calculation errors in the run", NK_TEXT_LEFT, vc);
+  } else {
+    if (nk_button_label(ctx, st == BENCH_SUBMIT_ERROR ? "Retry submit" : "Submit to server"))
+      bench_sync_submit_gpu(&S->bench_sync, u->adapter, u->frames, u->fps_avg, u->vram_mb,
+                            u->load_avg);
+    if (st == BENCH_SUBMIT_ERROR)
+      ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, UI_BAD " Error:" UI_DIM " %s", msg);
+    else
+      nk_spacer(ctx);
+  }
+}
+
+/* height of the comparison rows under the score */
+static float compare_height(float sy) {
+  if (g_refs_n <= 0) return 0.0f;
+  return (24 + sy) + (selected_ref() ? (4 + sy) + (18 + sy) + (18 + sy) : 0.0f) + (6 + sy);
+}
+
+/* "Reference GPU" list, a bar of the score against the reference (the
+   yellow marker is 100 %) and the numbers of both */
+static void compare_rows(struct nk_context *ctx, const GpuStressUi *u, struct nk_color vc) {
+  if (g_refs_n <= 0) return;
+
+  nk_layout_row_template_begin(ctx, 24);
+  nk_layout_row_template_push_static(ctx, 94);   /* the list ends where the GPU list does */
+  nk_layout_row_template_push_static(ctx, 421);
+  nk_layout_row_template_push_dynamic(ctx);
+  nk_layout_row_template_end(ctx);
+  nk_label(ctx, "Reference:", NK_TEXT_LEFT);
+  {
+    static const char *items[GPU_MAX_REFS + 1];
+    items[0] = "-- None --";
+    for (int i = 0; i < g_refs_n; i++) items[i + 1] = g_refs[i].gpu_name;
+    const int cur = g_ref_sel >= 0 ? g_ref_sel + 1 : 0;
+    const float list_h = 30.0f * (float)(g_refs_n + 1 < 10 ? g_refs_n + 1 : 10) + 16.0f;
+    const int c = nk_combo(ctx, items, g_refs_n + 1, cur, 22, nk_vec2(421, list_h));
+    if (c != cur) g_ref_sel = c - 1;
+  }
+  nk_spacer(ctx);
+
+  const GpuReference *r = selected_ref();
+  if (r) {
+    const double rel = (double)u->frames / r->score;
+    const double display_max = bench_calc_display_max(rel);
+
+    nk_layout_row_dynamic(ctx, 4, 1);
+    nk_spacer(ctx);
+    nk_layout_row_dynamic(ctx, 18, 1);
+    struct nk_rect b = nk_widget_bounds(ctx);
+    struct nk_command_buffer *canvas = nk_window_get_canvas(ctx);
+    nk_fill_rect(canvas, b, 2.0f, ctx->style.chart.background.data.color);
+    nk_stroke_rect(canvas, b, 2.0f, 1.0f, ctx->style.chart.border_color);
+    const float fill = (float)(bench_calc_fill_ratio(rel, display_max) * (double)b.w);
+    if (fill > 0.0f)
+      nk_fill_rect(canvas, nk_rect(b.x, b.y, fill, b.h), 2.0f,
+                   theme_accent_or(nk_rgb(57, 158, 255)));
+    const float bx = b.x + (float)(bench_calc_baseline_ratio(display_max) * (double)b.w);
+    nk_stroke_line(canvas, bx, b.y - 2.0f, bx, b.y + b.h + 2.0f, 3.0f, nk_rgb(255, 210, 40));
+    nk_spacer(ctx);
+
+    nk_layout_row_dynamic(ctx, 18, 2);
+    ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, UI_V "%.0f%%" UI_E " of reference", rel * 100.0);
+    if (r->samples > 0)
+      ui_rich_labelf(ctx, NK_TEXT_RIGHT, vc,
+                     "Reference: " UI_V "%.0f" UI_E " points" UI_DIM "   %.1f FPS, %d result%s",
+                     r->score, r->fps_avg, r->samples, r->samples == 1 ? "" : "s");
+    else
+      ui_rich_labelf(ctx, NK_TEXT_RIGHT, vc,
+                     "Reference: " UI_V "%.0f" UI_E " points" UI_DIM "   %.1f FPS",
+                     r->score, r->fps_avg);
+  }
+
+  nk_layout_row_dynamic(ctx, 6, 1);
+  nk_spacer(ctx);
+}
+
 float ui_gpu_stress_group_height(const struct nk_context *ctx) {
   const GpuStressUi *u = &g_ui;
   const float sy = ctx->style.window.spacing.y;
-  const int log_rows = u->log_n > 0 ? u->log_n : 1;
   const int result = u->status == GPUS_STATUS_DONE;
   const struct nk_user_font *font = ctx->style.font;
   return (font ? font->height : 14.0f) + 4.0f * 4.0f        /* title bar   */
        + 2.0f * ctx->style.window.group_padding.y
-       + 4.0f * (24 + sy) + (ROW_H + sy) + (28 + sy)        /* settings    */
+       + 4.0f * (24 + sy) + (28 + sy)                       /* settings    */
        + (6 + sy) + (20 + sy) + 4.0f * (ROW_H + sy)         /* status      */
-       + (result ? (26 + sy) : 0.0f)                        /* result      */
-       + (6 + sy) + (ROW_H + sy)                            /* log title   */
-       + (float)log_rows * (LOG_H + sy)                     /* log         */
+       + (result ? (26 + sy) + compare_height(sy) + (28 + sy) : 0.0f) /* result, compare, submit */
+       + (u->log_n > 0 ? (6 + sy) + (float)u->log_n * (LOG_H + sy) : 0.0f) /* log */
        + 4.0f;
 }
 
@@ -299,9 +488,6 @@ void ui_gpu_stress_group(struct nk_context *ctx, struct AppState *S) {
 
   if (u->running) nk_widget_disable_end(ctx);
 
-  nk_layout_row_dynamic(ctx, ROW_H, 1);
-  ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, UI_DIM "%s", gpu_stress_mode_description(S->gpus_mode_sel));
-
   /* ── buttons ─────────────────────────────────────────────────────────── */
   nk_layout_row_template_begin(ctx, 28);
   nk_layout_row_template_push_dynamic(ctx);
@@ -336,6 +522,7 @@ void ui_gpu_stress_group(struct nk_context *ctx, struct AppState *S) {
     if (nk_button_label(ctx, bench_blocked ? "CPU test running" : "Run benchmark") && !bench_blocked) {
       if (gpu_stress_start(&S->gpus, 1, S->gpus_mode_sel, S->gpus_res_sel, 0.0,
                            S->gpus_stop_on_error, has_luid, luid)) {
+        bench_sync_gpu_reset(&S->bench_sync); /* a new score to submit */
         S->gpus_started_sel = dev;
         config_save(S);
       }
@@ -428,16 +615,16 @@ void ui_gpu_stress_group(struct nk_context *ctx, struct AppState *S) {
     ui_rich_labelf(ctx, NK_TEXT_LEFT, vc,
                    UI_OK "Score: " UI_V "%lld" UI_E " points" UI_DIM "   %.1f FPS average, 1920x1080, %.0f s",
                    u->frames, u->fps_avg, GPUS_BENCH_SEC);
+    compare_rows(ctx, u, vc);
+    ui_gpu_submit_row(ctx, S, u, vc);
   }
 
-  /* ── log ─────────────────────────────────────────────────────────────── */
-  nk_layout_row_dynamic(ctx, 6, 1);
-  nk_spacer(ctx);
-  nk_layout_row_dynamic(ctx, ROW_H, 1);
-  nk_label(ctx, "Log:", NK_TEXT_LEFT);
-  nk_layout_row_dynamic(ctx, LOG_H, 1);
-  if (u->log_n == 0)
-    ui_rich_label(ctx, UI_DIM "The test opens its own window; closing it stops the test.", NK_TEXT_LEFT, vc);
+  /* ── events of the last run (nothing before the first one) ────────────── */
+  if (u->log_n > 0) {
+    nk_layout_row_dynamic(ctx, 6, 1);
+    nk_spacer(ctx);
+    nk_layout_row_dynamic(ctx, LOG_H, 1);
+  }
   for (int i = 0; i < u->log_n; i++) {
     const char *line = u->log[i];
     if (strstr(line, "wrong") || strstr(line, "reset") || strstr(line, "failed") ||

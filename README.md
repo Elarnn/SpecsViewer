@@ -94,6 +94,8 @@ When several graphics adapters are present (for example an integrated GPU next t
 
 The **Sensors** page draws live graphs of CPU and GPU load and temperature and RAM usage. **Show overlay** puts a transparent, click-through, always-on-top widget with these metrics in the corner of the screen, on top of games in fullscreen-optimized mode; **Advanced information** adds small load graphs to it.
 
+The overlay also shows the **frame rate** (FPS and frame time) of the game or program in front while it draws frames. It is measured like PresentMon or the Xbox Game Bar do, from the Present events Windows reports (DirectX 9–12, OpenGL, Vulkan), so nothing is injected into the game and anti-cheat systems are not involved.
+
 Closing the window does not quit SpecsViewer: it keeps running in the background with an icon among the hidden tray icons, so the overlay and running tests carry on. Click the icon to open the window again; right-click it to toggle the overlay or to exit. Launching SpecsViewer again (from a shortcut, for example) brings up the running window instead of starting a second copy.
 
 ---
@@ -154,7 +156,7 @@ The **GPU** section of the **Bench** page loads the graphics card to 100% in its
   - Soft shadows of the strip on the floor.
   - The compiled shaders are cached in `config\shaders` next to the program, so the test starts at once after the first run.
 - **Start stress test**: full load for 5 minutes to 3 hours, a custom time or **Unlimited**.
-- **Run benchmark**: the same scene at 1920x1080 for 60 seconds after a short warm-up; the score is the number of frames rendered.
+- **Run benchmark**: the same scene at 1920x1080 for 60 seconds after a short warm-up; the score is the number of frames rendered. A clean result (no calculation or VRAM errors) can be **submitted to the server** together with the name and memory size of the card. Under the score, a bar compares it with the median of a **reference card** from the server's list (the same model as yours by default).
 - Error detection without lowering the load: between frames a compute shader with integer and floating-point chains is compared with a reference taken at the start (**core errors**); in **Shader + VRAM** mode most of the video memory is filled with a pattern and verified chunk by chunk (**VRAM errors**). A driver reset (TDR) ends the test as a failure.
 - **Stop when the GPU reaches** a temperature (on by default, 90 °C) protects laptops and weak cooling; it works on every page of the program.
 

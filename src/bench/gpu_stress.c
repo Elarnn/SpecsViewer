@@ -452,6 +452,46 @@ static void pump(void) {
   }
 }
 
+/* ---------- power conditions --------------------------------------------- */
+
+/* "Better battery" / "Best power efficiency" power mode overlay */
+static const GUID k_overlay_efficiency =
+  {0x961CC777, 0x2547, 0x4F9D, {0x81, 0x74, 0x7D, 0x86, 0x18, 0x1B, 0x8A, 0x7A}};
+/* the classic "Power saver" plan (GUID_MAX_POWER_SAVINGS) */
+static const GUID k_plan_power_saver =
+  {0xA1841308, 0x3541, 0x4FAB, {0xBC, 0x81, 0xF7, 0x15, 0x56, 0xF2, 0x0B, 0x4A}};
+
+typedef DWORD (WINAPI *t_PowerGetEffectiveOverlayScheme)(GUID *);
+typedef DWORD (WINAPI *t_PowerGetActiveScheme)(HKEY, GUID **);
+
+/* GPUS_LIMIT_* flags of the power state right now: on a laptop on battery or
+   in an energy saving mode the GPU runs slower than it can */
+static int power_limits(void) {
+  static HMODULE pp;
+  static t_PowerGetEffectiveOverlayScheme get_overlay;
+  static t_PowerGetActiveScheme get_scheme;
+  if (!pp && (pp = LoadLibraryA("powrprof.dll")) != NULL) {
+    get_overlay = (t_PowerGetEffectiveOverlayScheme)(void *)GetProcAddress(pp, "PowerGetEffectiveOverlayScheme");
+    get_scheme  = (t_PowerGetActiveScheme)(void *)GetProcAddress(pp, "PowerGetActiveScheme");
+  }
+
+  int f = 0;
+  SYSTEM_POWER_STATUS ps;
+  if (GetSystemPowerStatus(&ps)) {
+    if (ps.ACLineStatus == 0) f |= GPUS_LIMIT_BATTERY;
+    if (ps.SystemStatusFlag & 1) f |= GPUS_LIMIT_SAVER;   /* battery / energy saver */
+  }
+  GUID g;
+  if (get_overlay && get_overlay(&g) == ERROR_SUCCESS && IsEqualGUID(&g, &k_overlay_efficiency))
+    f |= GPUS_LIMIT_ECO;
+  GUID *plan = NULL;
+  if (get_scheme && get_scheme(NULL, &plan) == ERROR_SUCCESS && plan) {
+    if (IsEqualGUID(plan, &k_plan_power_saver)) f |= GPUS_LIMIT_ECO;
+    LocalFree(plan);
+  }
+  return f;
+}
+
 /* ---------- device and resources ------------------------------------------- */
 
 static int create_device(Ctx *c) {
@@ -470,6 +510,7 @@ static int create_device(Ctx *c) {
     if (hit) {
       c->adapter = a;
       WideCharToMultiByte(CP_UTF8, 0, d.Description, -1, st->adapter, sizeof(st->adapter), NULL, NULL);
+      st->vram_mb = (int)(d.DedicatedVideoMemory >> 20);
       /* the adapter really used: the UI reads the sensors of this GPU */
       EnterCriticalSection(&st->cs);
       st->run_luid = d.AdapterLuid;
@@ -1160,6 +1201,11 @@ static DWORD WINAPI gpu_main(LPVOID param) {
   double win_t = 0.0, measure_t0 = 0.0;
   int completed = 0;
   st->bench_phase = st->benchmark ? 0 : 1;
+  EnterCriticalSection(&st->cs);
+  st->limits   = 0;
+  st->load_sum = 0.0;
+  st->load_n   = 0;
+  LeaveCriticalSection(&st->cs);
   update_hud(c);
 
   for (;;) {
@@ -1224,6 +1270,7 @@ static DWORD WINAPI gpu_main(LPVOID param) {
       EnterCriticalSection(&st->cs);
       st->fps_now = fps_now;
       if (st->bench_phase == 1) {
+        if (st->benchmark) st->limits |= power_limits(); /* any moment of the run */
         const double el = st->benchmark ? t2 - measure_t0 : t2;
         st->elapsed_sec = el;
         st->frames = st->benchmark ? measured : done_frames;
@@ -1238,7 +1285,13 @@ static DWORD WINAPI gpu_main(LPVOID param) {
     /* benchmark phases / stress duration */
     if (st->benchmark) {
       if (st->bench_phase == 0 && t2 >= GPUS_BENCH_WARMUP_SEC) {
+        const int pl = power_limits();
+        EnterCriticalSection(&st->cs);
         st->bench_phase = 1;
+        st->limits |= pl;
+        st->load_sum = 0.0;  /* the load of the measured part only */
+        st->load_n   = 0;
+        LeaveCriticalSection(&st->cs);
         measure_t0 = t2;
         measured = 0;
       } else if (st->bench_phase == 1 && t2 - measure_t0 >= GPUS_BENCH_SEC) {
@@ -1398,6 +1451,11 @@ void gpu_stress_set_sensors(GpuStressState *st, int temp_c, double power_w, int 
   st->power_w  = power_w;
   st->core_mhz = core_mhz;
   st->load     = load;
+  /* average load of the measured part: a capped frame rate leaves the GPU idle */
+  if (st->running && st->benchmark && st->bench_phase == 1 && load >= 0.0) {
+    st->load_sum += load;
+    st->load_n++;
+  }
   LeaveCriticalSection(&st->cs);
 }
 
@@ -1419,6 +1477,11 @@ void gpu_stress_read_ui(GpuStressState *st, GpuStressUi *out) {
   out->vram_tested_mb = st->vram_tested_mb;
   out->bench_phase  = st->bench_phase;
   memcpy(out->adapter, st->adapter, sizeof(out->adapter));
+  out->vram_mb = st->vram_mb;
+  out->load_avg = st->load_n > 0 ? st->load_sum / st->load_n : -1.0;
+  out->limits   = st->limits;
+  if (out->load_avg >= 0.0 && out->load_avg < GPUS_MIN_BENCH_LOAD)
+    out->limits |= GPUS_LIMIT_LOAD;
   out->run_luid     = st->run_luid;
   out->run_has_luid = st->run_has_luid;
   int n = st->log_count < GPUS_LOG_LINES ? st->log_count : GPUS_LOG_LINES;

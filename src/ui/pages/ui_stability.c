@@ -115,16 +115,15 @@ float ui_stability_group_height(const struct nk_context *ctx) {
   const float sy = ctx->style.window.spacing.y;
   const int thread_rows = (u->ncpu + 3) / 4;
   /* the log is the last thing on the page, so it may grow without shifting
-     anything: reserve only the lines it has (at least the hint line) */
-  const int log_rows = u->log_n > 0 ? u->log_n : 1;
+     anything: reserve only the lines it has (none before the first run) */
   const struct nk_user_font *font = ctx->style.font;
   float h = (font ? font->height : 14.0f) + 4.0f * 4.0f        /* title bar      */
           + 2.0f * ctx->style.window.group_padding.y
-          + (24 + sy) + (22 + sy) + (ROW_H + sy) + (28 + sy)    /* settings       */
+          + (24 + sy) + (22 + sy) + (28 + sy)                   /* settings       */
           + (6 + sy) + (20 + sy) + 3.0f * (ROW_H + sy)          /* status         */
-          + 2.0f * ((6 + sy) + (ROW_H + sy))                    /* section titles */
+          + (6 + sy) + (ROW_H + sy)                             /* "Threads:"     */
           + (float)thread_rows * (ROW_H + sy)                   /* thread map     */
-          + (float)log_rows * (LOG_H + sy)                      /* log            */
+          + (u->log_n > 0 ? (6 + sy) + (float)u->log_n * (LOG_H + sy) : 0.0f) /* log */
           + 4.0f;
   return h;
 }
@@ -190,9 +189,6 @@ void ui_stability_group(struct nk_context *ctx, struct AppState *S) {
   nk_checkbox_label(ctx, "Stop on first error", &S->stab_stop_on_error);
 
   if (u->running) nk_widget_disable_end(ctx);
-
-  nk_layout_row_dynamic(ctx, ROW_H, 1);
-  ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, UI_DIM "%s", stab_test_description(S->stab_test_sel));
 
   nk_layout_row_template_begin(ctx, 28);
   nk_layout_row_template_push_dynamic(ctx);
@@ -289,10 +285,11 @@ void ui_stability_group(struct nk_context *ctx, struct AppState *S) {
   }
 
   /* ── Log (last on the page; grows up to STAB_LOG_LINES rows) ─────────── */
-  section_label(ctx, "Log:");
-  nk_layout_row_dynamic(ctx, LOG_H, 1);
-  if (u->log_n == 0)
-    ui_rich_label(ctx, UI_DIM "Errors and events of the test appear here.", NK_TEXT_LEFT, vc);
+  if (u->log_n > 0) {
+    nk_layout_row_dynamic(ctx, 6, 1);
+    nk_spacer(ctx);
+    nk_layout_row_dynamic(ctx, LOG_H, 1);
+  }
   for (int i = 0; i < u->log_n; i++) {
     const char *line = u->log[i];
     if (strstr(line, "mismatch") || strstr(line, "differ") || strstr(line, "with "))
