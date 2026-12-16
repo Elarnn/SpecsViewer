@@ -645,7 +645,7 @@ static int alloc_fin_host(Ctx *c) {
 /* The AI part (benchmark only): CUDA where the card has it (the matrix
    units), else the OpenCL program and its buffers. A step's work-group
    keeps a tile of pixels in local memory: the largest tile the device takes.
-   Intel GPUs run the 4-pixel variant faster, the others the 8-pixel one. */
+   Intel GPUs run 8 neurons a work-item faster, the others 16. */
 static int build_ai(Ctx *c) {
   char why[160];
   c->cu = cu_ai_open(c->dev, GPU_AI_BATCH_MAX, PREVIEW_MAX, why, sizeof(why));
@@ -667,18 +667,18 @@ static int build_ai(Ctx *c) {
   size_t max_wg = 0;
   cl->GetDeviceInfo(dev, CL_DEVICE_LOCAL_MEM_SIZE, sizeof(lmem), &lmem, NULL);
   cl->GetDeviceInfo(dev, CL_DEVICE_MAX_WORK_GROUP_SIZE, sizeof(max_wg), &max_wg, NULL);
-  const int px = c->dev->vendor_id == 0x8086 ? 4 : 8;
+  const int nu = c->dev->vendor_id == 0x8086 ? 8 : 16;
   static const int k_tiles[] = { 64, 32, 16 };
   size_t len = 0;
   const char *src = gpu_ai_source(&len);
   for (size_t t = 0; t < sizeof(k_tiles) / sizeof(k_tiles[0]); t++) {
-    const int tp = k_tiles[t], nt = tp / px * 16;
+    const int tp = k_tiles[t], nt = gpu_ai_group(tp, nu);
     const cl_ulong need = 4ull * (GPU_AI_HIDDEN * (tp + 8) + 16 * GPU_AI_HIDDEN + 3 * tp) + 256;
     if ((lmem && need > lmem) || (max_wg && (size_t)nt > max_wg)) continue;
     c->ai_prog = cl->CreateProgramWithSource(c->ctx, 1, &src, &len, &err);
     if (!c->ai_prog) break;
     char opts[160];
-    snprintf(opts, sizeof(opts), CL_BUILD_OPTIONS " -D AI_TP=%d -D PX=%d", tp, px);
+    snprintf(opts, sizeof(opts), CL_BUILD_OPTIONS " -D AI_TP=%d -D NU=%d", tp, nu);
     err = cl->BuildProgram(c->ai_prog, 1, &dev, opts, NULL, NULL);
     if (err == CL_SUCCESS) {
       static const struct { const char *name; size_t off; } ks[] = {

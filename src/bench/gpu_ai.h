@@ -34,11 +34,12 @@
                          GPU_AI_HIDDEN * 4 + 4)
 
 /* OpenCL C source: kernels ai_params, ai_noise, ai_step, ai_view, ai_cmp.
-   Build with -D AI_TP=<pixels per work-group> (64, 32, 16) and -D PX=<pixels
-   per work-item> (8 or 4); ai_step then runs in work-groups of
-   AI_TP / PX * 16 work-items. A batch: the pictures one after another in
-   one buffer. */
+   Build with -D AI_TP=<pixels per work-group> (64, 32, 16) and -D NU=<neurons
+   per work-item> (16, or 8 for Intel GPUs); ai_step then runs in
+   work-groups of gpu_ai_group(AI_TP, NU) work-items. A batch: the pictures
+   one after another in one buffer. */
 const char *gpu_ai_source(size_t *len);
+int gpu_ai_group(int tp, int nu);
 
 /* columns of the grid a batch of n pictures is shown in */
 int gpu_ai_cols(int n);

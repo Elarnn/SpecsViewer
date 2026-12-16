@@ -15,30 +15,35 @@
      output: 128 -> 3: tone, light and saturation of a colour from a palette
        = the colour the picture moves to.
    Pixels are processed in tiles of AI_TP: the activations of a tile live in
-   local memory (128 rows of AI_TP pixels); each work-item computes PX pixels
-   x 8 neurons of a layer. The weights pass through local memory in slices of
-   KT inputs.
+   local memory (128 rows of AI_TP pixels). A work-item computes 4 pixels x
+   NU neurons of a layer; the work-items of a warp share the neurons and
+   differ in the pixels, so they all read the same weights (one broadcast
+   read) and neighbouring activations (no bank conflicts). The weights pass
+   through local memory in slices of KT inputs; the next slice is loaded
+   while one is computed.
 
    Parameter buffer: Fourier features (24 x [bx, by, phase, 0]), then for
    each layer the weights [input][128] and the 128 biases, then the output
-   weights [128][4] and the palette (offset, spread). Weight column tn * 8 + j
-   of a layer belongs to neuron tn + 16 * j (the order the work-items use,
-   values are random anyway). */
+   weights [128][4] and the palette (offset, spread). Weight column
+   c = 8 i + j of a layer belongs to neuron i + 16 j (the order of the
+   first version of the kernel, kept so that the pictures stay the same;
+   gpu_cuda.c uses it too). */
 static const char k_src[] =
   "#define AI_W " STR(GPU_AI_W) "\n"
   "#define AI_H " STR(GPU_AI_H) "\n"
   "#define H " STR(GPU_AI_HIDDEN) "\n"
   "#define F " STR(GPU_AI_INPUTS) "\n"
   "#define NL " STR(GPU_AI_LAYERS) "\n"
-  "#ifndef PX\n#define PX 4\n#endif\n"
-  "#ifndef KT\n#define KT 16\n#endif\n"
-  "#define NT (AI_TP / PX * 16)\n"
+  "#ifndef NU\n#define NU 16\n#endif\n"
+  "#define KT 16\n"
+  "#define LPG (AI_TP / 4)\n"          /* work-items sharing the neurons */
+  "#define NT (LPG * H / NU)\n"
   "#define TPS (AI_TP + 8)\n"
-  "#if PX == 8\n"
-  "#define VT float8\n#define VL vload8\n#define VS vstore8\n"
-  "#else\n"
-  "#define VT float4\n#define VL vload4\n#define VS vstore4\n"
-  "#endif\n"
+  "#define WQ (KT * H / 4)\n"          /* float4 of a slice of weights   */
+  "#define PF ((WQ + NT - 1) / NT)\n"
+  /* fast activations (tanh = 1 - 2 / (e^2x + 1)) */
+  "#define ASIN(x) native_sin(x)\n"
+  "#define ATANH(x) (1.0 - 2.0 * native_recip(native_exp(2.0 * (x)) + 1.0))\n"
   "#define O_FB 0\n"
   "#define O_W1 96\n"
   "#define O_B1 (O_W1 + F * H)\n"
@@ -62,8 +67,8 @@ static const char k_src[] =
   "  else if (i < O_PAL) v = u * (1.5 * 0.1530931);\n"
   "  else v = 0.5 + 0.5 * u;\n"
   "  P[i] = v; }\n"
-  /* the starting noise of a picture */
-  /* (launched with the offset of the picture in a batch) */
+  /* the starting noise of a picture (launched with the offset of the
+     picture in a batch) */
   "__kernel void ai_noise(__global float4 *x, uint seed, int n) {\n"
   "  int i = get_global_id(0);\n"
   "  if (i >= n) return;\n"
@@ -73,36 +78,36 @@ static const char k_src[] =
      rows of weights */
   "void dense(__local float *act, __local float *wt, __global const float *W, __global const float *b,\n"
   "           int K, int sine, int lid) {\n"
-  "  const int tp = lid >> 4, tn = lid & 15;\n"
-  "  __local const float *ap = act + tp * PX;\n"
-  "  __local const float *wq = wt + tn * 8;\n"
-  "  VT c0 = (VT)(b[tn * 8]),     c1 = (VT)(b[tn * 8 + 1]), c2 = (VT)(b[tn * 8 + 2]), c3 = (VT)(b[tn * 8 + 3]);\n"
-  "  VT c4 = (VT)(b[tn * 8 + 4]), c5 = (VT)(b[tn * 8 + 5]), c6 = (VT)(b[tn * 8 + 6]), c7 = (VT)(b[tn * 8 + 7]);\n"
+  "  const int tp = lid % LPG, tn = lid / LPG;\n"
+  "  __local const float *ap = act + tp * 4;\n"
+  "  __local const float *wq = wt + tn * NU;\n"
+  "  float4 c[NU];\n"
+  "  #pragma unroll\n"
+  "  for (int j = 0; j < NU; j++) c[j] = (float4)(b[tn * NU + j]);\n"
+  "  float4 pf[PF];\n"
+  "  #pragma unroll\n"
+  "  for (int i = 0; i < PF; i++) { const int j = lid + i * NT; if (j < WQ) pf[i] = vload4(j, W); }\n"
   "  for (int k0 = 0; k0 < K; k0 += KT) {\n"
   "    barrier(CLK_LOCAL_MEM_FENCE);\n"
-  "    for (int i = lid; i < KT * H / 4; i += NT) vstore4(vload4(i, W + k0 * H), i, wt);\n"
+  "    #pragma unroll\n"
+  "    for (int i = 0; i < PF; i++) { const int j = lid + i * NT; if (j < WQ) vstore4(pf[i], j, wt); }\n"
   "    barrier(CLK_LOCAL_MEM_FENCE);\n"
+  "    if (k0 + KT < K) {\n"
+  "      #pragma unroll\n"
+  "      for (int i = 0; i < PF; i++) { const int j = lid + i * NT; if (j < WQ) pf[i] = vload4(j, W + (k0 + KT) * H); } }\n"
   "    #pragma unroll\n"
   "    for (int kk = 0; kk < KT; kk++) {\n"
-  "      const VT a = VL(0, ap + (k0 + kk) * TPS);\n"
-  "      const float4 w0 = vload4(0, wq + kk * H), w1 = vload4(1, wq + kk * H);\n"
-  "      c0 = mad(a, (VT)(w0.x), c0); c1 = mad(a, (VT)(w0.y), c1);\n"
-  "      c2 = mad(a, (VT)(w0.z), c2); c3 = mad(a, (VT)(w0.w), c3);\n"
-  "      c4 = mad(a, (VT)(w1.x), c4); c5 = mad(a, (VT)(w1.y), c5);\n"
-  "      c6 = mad(a, (VT)(w1.z), c6); c7 = mad(a, (VT)(w1.w), c7); } }\n"
+  "      const float4 a = vload4(0, ap + (k0 + kk) * TPS);\n"
+  "      #pragma unroll\n"
+  "      for (int j = 0; j < NU; j += 4) {\n"
+  "        const float4 w = vload4(0, wq + kk * H + j);\n"
+  "        c[j] = mad(a, (float4)(w.x), c[j]); c[j + 1] = mad(a, (float4)(w.y), c[j + 1]);\n"
+  "        c[j + 2] = mad(a, (float4)(w.z), c[j + 2]); c[j + 3] = mad(a, (float4)(w.w), c[j + 3]); } } }\n"
   "  barrier(CLK_LOCAL_MEM_FENCE);\n"
-  "  __local float *o = act + tn * TPS + tp * PX;\n"
-  "  if (sine) {\n"
-  "    VS(sin(c0), 0, o);            VS(sin(c1), 0, o + 16 * TPS);\n"
-  "    VS(sin(c2), 0, o + 32 * TPS); VS(sin(c3), 0, o + 48 * TPS);\n"
-  "    VS(sin(c4), 0, o + 64 * TPS); VS(sin(c5), 0, o + 80 * TPS);\n"
-  "    VS(sin(c6), 0, o + 96 * TPS); VS(sin(c7), 0, o + 112 * TPS);\n"
-  "  } else {\n"
-  "    VS(tanh(c0), 0, o);            VS(tanh(c1), 0, o + 16 * TPS);\n"
-  "    VS(tanh(c2), 0, o + 32 * TPS); VS(tanh(c3), 0, o + 48 * TPS);\n"
-  "    VS(tanh(c4), 0, o + 64 * TPS); VS(tanh(c5), 0, o + 80 * TPS);\n"
-  "    VS(tanh(c6), 0, o + 96 * TPS); VS(tanh(c7), 0, o + 112 * TPS);\n"
-  "  }\n"
+  "  #pragma unroll\n"
+  "  for (int j = 0; j < NU; j++) {\n"
+  "    const int col = tn * NU + j, n = (col >> 3) + 16 * (col & 7);\n"
+  "    vstore4(sine ? ASIN(c[j]) : ATANH(c[j]), 0, act + n * TPS + tp * 4); }\n"
   "  barrier(CLK_LOCAL_MEM_FENCE); }\n"
   /* one step for the pixels [p0, p0 + groups * AI_TP) of n: xout = xin moved
      by k towards the network's output; ts = the time input */
@@ -129,10 +134,13 @@ static const char k_src[] =
   "    act[f * TPS + p] = v; }\n"
   "  dense(act, wt, P + O_W1, P + O_B1, F, 1, lid);\n"
   "  for (int l = 0; l < NL; l++) dense(act, wt, P + O_WH + l * LSZ, P + O_WH + l * LSZ + H * H, H, 0, lid);\n"
+  /* output layer: its weights through local memory */
+  "  for (int i = lid; i < H * 4; i += NT) wt[i] = P[O_WO + i];\n"
+  "  barrier(CLK_LOCAL_MEM_FENCE);\n"
   "  for (int i = lid; i < 3 * AI_TP; i += NT) {\n"
   "    const int p = i % AI_TP, c = i / AI_TP;\n"
   "    float o = 0.0;\n"
-  "    for (int j = 0; j < H; j++) o = mad(act[j * TPS + p], P[O_WO + j * 4 + c], o);\n"
+  "    for (int j = 0; j < H; j++) o = mad(act[j * TPS + p], wt[j * 4 + c], o);\n"
   "    outc[i] = tanh(o); }\n"
   "  barrier(CLK_LOCAL_MEM_FENCE);\n"
   "  for (int p = lid; p < AI_TP; p += NT) {\n"
@@ -173,6 +181,8 @@ const char *gpu_ai_source(size_t *len) {
   if (len) *len = sizeof(k_src) - 1;
   return k_src;
 }
+
+int gpu_ai_group(int tp, int nu) { return tp / 4 * GPU_AI_HIDDEN / nu; }
 
 double gpu_ai_flops_per_step(void) {
   const double per_px = 2.0 * (GPU_AI_INPUTS * GPU_AI_HIDDEN +
