@@ -151,10 +151,14 @@ void app_frame(struct AppState *S) {
     }
 
     glfwPollEvents();
-    /* the close button and Alt+F4 hide the window, the tray menu quits */
+    /* the close button and Alt+F4 quit, unless the sensor overlay is on:
+       then the window goes to the tray and the overlay stays */
     if (glfwWindowShouldClose(S->window)) {
         glfwSetWindowShouldClose(S->window, 0);
-        app_window_hide(S);
+        if (S->overlay_enabled)
+            app_window_hide(S);
+        else
+            S->quit = 1;
         return;
     }
     nk_glfw3_new_frame(&S->nkglfw);

@@ -423,6 +423,12 @@ static void collect_gpus(Backend *b) {
           }
         if (hit >= 0) {
           claimed[hit] = 1;
+          /* NVAPI does not give the PCI location the OpenCL test matches by */
+          GpuInfo *g = &d->gpus[hit];
+          g->has_pci = b->has_pci;
+          g->pci_bus = b->pci_bus;
+          g->pci_dev = b->pci_dev;
+          g->pci_fn  = b->pci_fn;
           continue;
         }
       }

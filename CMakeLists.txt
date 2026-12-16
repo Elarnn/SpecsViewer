@@ -115,7 +115,6 @@ target_link_libraries(specsviewer PRIVATE
     powrprof
     pdh
     dxgi
-    d3d11
     uuid
     tbs
     wevtapi

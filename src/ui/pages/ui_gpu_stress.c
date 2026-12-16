@@ -1,4 +1,5 @@
 #include "app.h"
+#include "bench/gpu_cl.h"
 #include "bench/gpu_stress.h"
 #include "config.h"
 #include "ui.h"
@@ -31,10 +32,6 @@ static const int    k_temp_vals[] = { 75, 80, 85, 90, 95 };
 #define LOG_H 15.0f
 
 static GpuStressUi g_ui;
-/* sensor extremes of the current run, and the GPU it runs on */
-static int    g_temp_max = -1;
-static double g_power_max = 0.0;
-static int    g_was_running = 0;
 
 /* server reference list (bench_sync owns it) and the card compared against:
    -2 = not chosen yet (the same model as the card under test, if listed),
@@ -68,39 +65,41 @@ int ui_gpu_stress_needs_all_gpus(const struct AppState *S) {
   return dev >= 0 && dev != S->snap.data.devices.gpu_sel;
 }
 
-/* GPU the test will run on: the one chosen in the group's GPU list, else the
-   card selected on the GPU page, else the first card with a Direct3D adapter.
-   -1 = none has one (the engine then uses the system default GPU). */
+/* OpenCL device of a card: >= 0, -1 = none, -2 = the device list is not
+   ready yet */
+static int cl_of(const GpuInfo *g) {
+  if (gpu_cl_probe_state() != GPUCL_READY) return -2;
+  return gpu_cl_match(g);
+}
+
+/* GPU the test will run on: the one chosen in the group's GPU list (also a
+   card without OpenCL: the buttons then say why it cannot run), else the
+   card selected on the GPU page if it has OpenCL, else the first card with
+   OpenCL. -1 = no card in the list. */
 static int test_device_index(const struct AppState *S) {
   const DeviceList *dl = &S->snap.data.devices;
   const int pick = S->gpus_dev_sel;
-  if (pick >= 0 && pick < dl->gpu_count && dl->gpus[pick].has_luid)
+  if (pick >= 0 && pick < dl->gpu_count)
     return pick;
-  if (dl->gpu_sel >= 0 && dl->gpu_sel < dl->gpu_count && dl->gpus[dl->gpu_sel].has_luid)
-    return dl->gpu_sel;
+  const int sel = (dl->gpu_sel >= 0 && dl->gpu_sel < dl->gpu_count) ? dl->gpu_sel : -1;
+  if (sel >= 0 && cl_of(&dl->gpus[sel]) != -1)
+    return sel;
   for (int i = 0; i < dl->gpu_count; i++)
-    if (dl->gpus[i].has_luid) return i;
-  return -1;
+    if (cl_of(&dl->gpus[i]) >= 0) return i;
+  return sel >= 0 ? sel : (dl->gpu_count > 0 ? 0 : -1);
 }
 
-/* Runtime sensors of the GPU the test runs on: matched by the adapter LUID
-   the engine reports. The selected GPU reads from gpu_rt, another one from
-   gpus_rt (polled while the test runs). NULL = not known (yet). */
+/* Runtime sensors of the GPU the test runs on (the card it was started
+   for). The selected GPU reads from gpu_rt, another one from gpus_rt
+   (polled while the test runs). NULL = not known (yet). */
 static const GpuRuntime *test_gpu_rt(const struct AppState *S) {
-  const GpuStressUi *u = &g_ui;
   const DeviceList *dl = &S->snap.data.devices;
-  if (!u->run_has_luid)
+  const int i = S->gpus_started_sel;
+  if (i < 0 || i >= dl->gpu_count)
     return NULL;
-  for (int i = 0; i < dl->gpu_count; i++) {
-    const GpuInfo *g = &dl->gpus[i];
-    if (!g->has_luid || g->luid_low != u->run_luid.LowPart ||
-        g->luid_high != u->run_luid.HighPart)
-      continue;
-    if (i == dl->gpu_sel)
-      return &S->snap.gpu_rt;
-    return S->snap.gpus_rt_valid ? &S->snap.gpus_rt[i] : NULL;
-  }
-  return NULL;
+  if (i == dl->gpu_sel)
+    return &S->snap.gpu_rt;
+  return S->snap.gpus_rt_valid ? &S->snap.gpus_rt[i] : NULL;
 }
 
 /* GPU name as the server keys it (normalizeGpu in the Worker): no (R)/(TM)/(C),
@@ -167,8 +166,6 @@ void ui_gpu_stress_update(struct AppState *S) {
   gpu_stress_read_ui(&S->gpus, u);
   refs_update(S, u);
 
-  if (u->running && !g_was_running) { g_temp_max = -1; g_power_max = 0.0; }
-  g_was_running = u->running;
   if (!u->running)
     return;
 
@@ -183,8 +180,6 @@ void ui_gpu_stress_update(struct AppState *S) {
                          (ok && (rt->avail & GPU_RT_LOAD)) ? rt->core_load : -1.0);
 
   if (u->status == GPUS_STATUS_RUNNING) {
-    if (temp > g_temp_max) g_temp_max = temp;
-    if (pw > g_power_max) g_power_max = pw;
     int lim_sel = S->gpus_temp_sel;
     if (lim_sel < 0 || lim_sel >= TEMP_COUNT) lim_sel = 3;
     if (S->gpus_temp_stop && temp >= k_temp_vals[lim_sel])
@@ -202,9 +197,16 @@ static void status_line(struct nk_context *ctx, const GpuStressUi *u, struct nk_
   case GPUS_STATUS_RUNNING:
     if (u->core_errors || u->vram_errors)
       nk_label_colored(ctx, "Running: ERRORS DETECTED", NK_TEXT_LEFT, COL_BAD);
-    else if (u->benchmark)
-      ui_rich_label(ctx, u->bench_phase ? "Running: " UI_V "benchmark" : "Running: " UI_V "benchmark warm-up",
-                    NK_TEXT_LEFT, vc);
+    else if (u->benchmark) {
+      static const char *k_parts[] = {
+        "Running: " UI_V "benchmark 1/2, render (warm-up)",
+        "Running: " UI_V "benchmark 1/2, render",
+        "Running: " UI_V "benchmark 2/2, AI image (warm-up)",
+        "Running: " UI_V "benchmark 2/2, AI image",
+      };
+      const int ph = u->bench_phase >= 0 && u->bench_phase <= GPUS_PHASE_AI ? u->bench_phase : 0;
+      ui_rich_label(ctx, k_parts[ph], NK_TEXT_LEFT, vc);
+    }
     else
       ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, "Running: " UI_V "stress test, %s", gpu_stress_mode_name(u->mode));
     break;
@@ -295,6 +297,29 @@ static void ui_gpu_submit_row(struct nk_context *ctx, struct AppState *S,
   }
 }
 
+/* a log line: 2 = error, 1 = warning, 0 = information */
+static int log_kind(const char *line) {
+  if (strstr(line, "wrong") || strstr(line, "reset") || strstr(line, "failed") ||
+      strstr(line, "differ") || strstr(line, "not available") || strstr(line, "with ") ||
+      strstr(line, "cannot") || strstr(line, "not enough"))
+    return 2;
+  if (strstr(line, "temperature") || strstr(line, "Could not"))
+    return 1;
+  return 0;
+}
+
+/* The event log is shown only when the run went wrong: errors, a driver
+   reset, a start that failed, the temperature limit. */
+static int log_shown(const GpuStressUi *u) {
+  if (u->log_n <= 0) return 0;
+  if (u->status == GPUS_STATUS_FAILED || u->status == GPUS_STATUS_ERROR ||
+      u->status == GPUS_STATUS_TEMP_STOP || u->core_errors || u->vram_errors)
+    return 1;
+  for (int i = 0; i < u->log_n; i++)
+    if (log_kind(u->log[i])) return 1;
+  return 0;
+}
+
 /* height of the comparison rows under the score */
 static float compare_height(float sy) {
   if (g_refs_n <= 0) return 0.0f;
@@ -325,7 +350,7 @@ static void compare_rows(struct nk_context *ctx, const GpuStressUi *u, struct nk
 
   const GpuReference *r = selected_ref();
   if (r) {
-    const double rel = (double)u->frames / r->score;
+    const double rel = u->total_pts / r->score;
     const double display_max = bench_calc_display_max(rel);
 
     nk_layout_row_dynamic(ctx, 4, 1);
@@ -345,14 +370,7 @@ static void compare_rows(struct nk_context *ctx, const GpuStressUi *u, struct nk
 
     nk_layout_row_dynamic(ctx, 18, 2);
     ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, UI_V "%.0f%%" UI_E " of reference", rel * 100.0);
-    if (r->samples > 0)
-      ui_rich_labelf(ctx, NK_TEXT_RIGHT, vc,
-                     "Reference: " UI_V "%.0f" UI_E " points" UI_DIM "   %.1f FPS, %d result%s",
-                     r->score, r->fps_avg, r->samples, r->samples == 1 ? "" : "s");
-    else
-      ui_rich_labelf(ctx, NK_TEXT_RIGHT, vc,
-                     "Reference: " UI_V "%.0f" UI_E " points" UI_DIM "   %.1f FPS",
-                     r->score, r->fps_avg);
+    ui_rich_labelf(ctx, NK_TEXT_RIGHT, vc, "Reference: " UI_V "%.0f" UI_E " points", r->score);
   }
 
   nk_layout_row_dynamic(ctx, 6, 1);
@@ -369,7 +387,7 @@ float ui_gpu_stress_group_height(const struct nk_context *ctx) {
        + 4.0f * (24 + sy) + (28 + sy)                       /* settings    */
        + (6 + sy) + (20 + sy) + 4.0f * (ROW_H + sy)         /* status      */
        + (result ? (26 + sy) + compare_height(sy) + (28 + sy) : 0.0f) /* result, compare, submit */
-       + (u->log_n > 0 ? (6 + sy) + (float)u->log_n * (LOG_H + sy) : 0.0f) /* log */
+       + (log_shown(u) ? (6 + sy) + (float)u->log_n * (LOG_H + sy) : 0.0f) /* log */
        + 4.0f;
 }
 
@@ -380,8 +398,16 @@ void ui_gpu_stress_group(struct nk_context *ctx, struct AppState *S) {
   const int cpu_bench = (int)S->bench.running;
   const int cpu_tests = (int)S->stab.running || (int)S->ram.running;
   const DeviceList *dl = &S->snap.data.devices;
-  const int dev = test_device_index(S);          /* -1: system default GPU */
+  /* the OpenCL devices are listed in the background the first time the
+     section is shown */
+  gpu_cl_probe_start();
+  const int probing = gpu_cl_probe_state() != GPUCL_READY;
+  const int dev = test_device_index(S);          /* -1: no card in the list */
   const GpuInfo *g = dev >= 0 ? &dl->gpus[dev] : NULL;
+  /* OpenCL device to run on: the chosen card's; without a card list, the
+     first OpenCL GPU */
+  const int cl_dev = probing ? -1 : (g ? gpu_cl_match(g) : (gpu_cl_device_count() > 0 ? 0 : -1));
+  const int no_cl = !probing && cl_dev < 0;      /* the test cannot run */
 
   nk_layout_row_dynamic(ctx, ui_gpu_stress_group_height(ctx), 1);
   if (!nk_group_begin_titled(ctx, "GPUStressTest", "Stress test & benchmark",
@@ -391,27 +417,27 @@ void ui_gpu_stress_group(struct nk_context *ctx, struct AppState *S) {
   /* ── settings ────────────────────────────────────────────────────────── */
   if (u->running) nk_widget_disable_begin(ctx);
 
-  /* GPU under test: only cards with a Direct3D adapter (LUID) can run it */
   nk_layout_row_template_begin(ctx, 24);
   nk_layout_row_template_push_static(ctx, 84);
   nk_layout_row_template_push_static(ctx, 431);
   nk_layout_row_template_push_dynamic(ctx);
   nk_layout_row_template_end(ctx);
   {
-    static char names[MAX_GPU_DEVICES][112];
+    /* cards without OpenCL are listed too, marked: they cannot run the test */
+    static char names[MAX_GPU_DEVICES][136];
     const char *items[MAX_GPU_DEVICES];
     int map[MAX_GPU_DEVICES], n = 0, cur = 0;
     for (int i = 0; i < dl->gpu_count && n < MAX_GPU_DEVICES; i++) {
-      if (!dl->gpus[i].has_luid) continue;
-      snprintf(names[n], sizeof(names[n]), "#%d   %s", i + 1,
-               dl->gpus[i].name[0] ? dl->gpus[i].name : "Unknown GPU");
+      snprintf(names[n], sizeof(names[n]), "#%d   %s%s", i + 1,
+               dl->gpus[i].name[0] ? dl->gpus[i].name : "Unknown GPU",
+               cl_of(&dl->gpus[i]) == -1 ? "   (no OpenCL)" : "");
       if (i == dev) cur = n;
       items[n] = names[n];
       map[n++] = i;
     }
     nk_label(ctx, "GPU:", NK_TEXT_LEFT);
     if (n == 0) {
-      static const char *def[1] = { "System default GPU" };
+      static const char *def[1] = { "First OpenCL GPU" };
       nk_combo(ctx, def, 1, 0, 22, nk_vec2(431, 60));
     } else {
       int c = nk_combo(ctx, items, n, cur, 22, nk_vec2(431, 30.0f * (float)n + 16.0f));
@@ -503,25 +529,25 @@ void ui_gpu_stress_group(struct nk_context *ctx, struct AppState *S) {
     nk_spacer(ctx);
     nk_spacer(ctx);
   } else {
-    const LUID luid = { g ? g->luid_low : 0, g ? g->luid_high : 0 };
-    const int has_luid = g ? g->has_luid : 0;
     /* the stress test may run next to the CPU / RAM tests (full-system load),
        never next to a benchmark */
-    if (cpu_bench) nk_widget_disable_begin(ctx);
-    if (nk_button_label(ctx, "Start stress test") && !cpu_bench) {
+    const int stress_blocked = cpu_bench || cl_dev < 0;
+    if (stress_blocked) nk_widget_disable_begin(ctx);
+    if (nk_button_label(ctx, "Start stress test") && !stress_blocked) {
       if (gpu_stress_start(&S->gpus, 0, S->gpus_mode_sel, S->gpus_res_sel,
-                           selected_duration_sec(S), S->gpus_stop_on_error, has_luid, luid)) {
+                           selected_duration_sec(S), S->gpus_stop_on_error, cl_dev)) {
         S->gpus_started_sel = dev;
         config_save(S);
       }
     }
-    if (cpu_bench) nk_widget_disable_end(ctx);
+    if (stress_blocked) nk_widget_disable_end(ctx);
     nk_spacer(ctx);
-    const int bench_blocked = cpu_bench || cpu_tests;
+    const int bench_blocked = cpu_bench || cpu_tests || cl_dev < 0;
     if (bench_blocked) nk_widget_disable_begin(ctx);
-    if (nk_button_label(ctx, bench_blocked ? "CPU test running" : "Run benchmark") && !bench_blocked) {
+    if (nk_button_label(ctx, (cpu_bench || cpu_tests) ? "CPU test running" : "Run benchmark") &&
+        !bench_blocked) {
       if (gpu_stress_start(&S->gpus, 1, S->gpus_mode_sel, S->gpus_res_sel, 0.0,
-                           S->gpus_stop_on_error, has_luid, luid)) {
+                           S->gpus_stop_on_error, cl_dev)) {
         bench_sync_gpu_reset(&S->bench_sync); /* a new score to submit */
         S->gpus_started_sel = dev;
         config_save(S);
@@ -535,7 +561,16 @@ void ui_gpu_stress_group(struct nk_context *ctx, struct AppState *S) {
   nk_layout_row_dynamic(ctx, 6, 1);
   nk_spacer(ctx);
   nk_layout_row_dynamic(ctx, 20, 1);
-  status_line(ctx, u, vc);
+  if (u->running || (!probing && !no_cl))
+    status_line(ctx, u, vc);
+  else if (probing)
+    ui_rich_label(ctx, UI_DIM "Looking for OpenCL devices...", NK_TEXT_LEFT, vc);
+  else if (gpu_cl_device_count() == 0)
+    ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, UI_WARN "No OpenCL:" UI_DIM " %s", gpu_cl_probe_error());
+  else
+    ui_rich_label(ctx, UI_WARN "No OpenCL on this card:" UI_DIM
+                  " its driver does not offer it, the test cannot run on it",
+                  NK_TEXT_LEFT, vc);
   {
     char el[16], du[16];
     fmt_hms(el, sizeof(el), u->elapsed_sec);
@@ -551,21 +586,22 @@ void ui_gpu_stress_group(struct nk_context *ctx, struct AppState *S) {
     } else {
       ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, "Elapsed: " UI_V "%s", el);
     }
-    if (started)
-      ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, "FPS: " UI_V "%.0f" UI_DIM "   average %.1f", u->fps_now, u->fps_avg);
+    if (started && u->benchmark && u->bench_phase >= GPUS_PHASE_AI_WARMUP)
+      ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, "Steps/s: " UI_V "%.0f", u->ai_rate_now);
+    else if (started)
+      ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, "FPS: " UI_V "%.0f", u->fps_now);
     else
       ui_rich_label(ctx, "FPS: " UI_DIM "-", NK_TEXT_LEFT, vc);
 
     if (u->core_errors)
       ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, "Core errors: " UI_BAD "%lld", u->core_errors);
     else
-      ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, "Core errors: " UI_V "0" UI_DIM "   %lld checks", u->checks);
+      ui_rich_label(ctx, "Core errors: " UI_V "0", NK_TEXT_LEFT, vc);
     if (u->mode == GPUS_MODE_SHADER_VRAM && !u->benchmark && started) {
       if (u->vram_errors)
         ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, "VRAM errors: " UI_BAD "%lld", u->vram_errors);
       else
-        ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, "VRAM errors: " UI_V "0" UI_DIM "   %llu GB checked",
-                       u->vram_tested_mb / 1024ull);
+        ui_rich_label(ctx, "VRAM errors: " UI_V "0", NK_TEXT_LEFT, vc);
     } else {
       ui_rich_label(ctx, "VRAM errors: " UI_DIM "-", NK_TEXT_LEFT, vc);
     }
@@ -582,20 +618,12 @@ void ui_gpu_stress_group(struct nk_context *ctx, struct AppState *S) {
       rt = &S->snap.gpus_rt[dev];
     }
     if (rt->avail & GPU_RT_TEMP) {
-      if (g_temp_max > 0)
-        ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, "GPU temp: " UI_V "%d C" UI_DIM "   max %d C",
-                       rt->clock_temp, g_temp_max);
-      else
-        ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, "GPU temp: " UI_V "%d C", rt->clock_temp);
+      ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, "GPU temp: " UI_V "%d C", rt->clock_temp);
     } else {
       ui_rich_label(ctx, "GPU temp: " UI_DIM "n/a", NK_TEXT_LEFT, vc);
     }
     if (rt->avail & GPU_RT_POWER) {
-      if (g_power_max > 0.0)
-        ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, "Power: " UI_V "%.0f W" UI_DIM "   max %.0f W",
-                       rt->power_w, g_power_max);
-      else
-        ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, "Power: " UI_V "%.0f W", rt->power_w);
+      ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, "Power: " UI_V "%.0f W", rt->power_w);
     } else {
       ui_rich_label(ctx, "Power: " UI_DIM "n/a", NK_TEXT_LEFT, vc);
     }
@@ -613,24 +641,25 @@ void ui_gpu_stress_group(struct nk_context *ctx, struct AppState *S) {
   if (u->status == GPUS_STATUS_DONE) {
     nk_layout_row_dynamic(ctx, 26, 1);
     ui_rich_labelf(ctx, NK_TEXT_LEFT, vc,
-                   UI_OK "Score: " UI_V "%lld" UI_E " points" UI_DIM "   %.1f FPS average, 1920x1080, %.0f s",
-                   u->frames, u->fps_avg, GPUS_BENCH_SEC);
+                   UI_OK "Score: " UI_V "%.0f" UI_E " points      Render " UI_V "%.0f" UI_E
+                   "      AI " UI_V "%.0f",
+                   u->total_pts, u->render_pts, u->ai_pts);
     compare_rows(ctx, u, vc);
     ui_gpu_submit_row(ctx, S, u, vc);
   }
 
-  /* ── events of the last run (nothing before the first one) ────────────── */
-  if (u->log_n > 0) {
+  /* ── events of the last run: only when something went wrong ─────────── */
+  if (log_shown(u)) {
     nk_layout_row_dynamic(ctx, 6, 1);
     nk_spacer(ctx);
     nk_layout_row_dynamic(ctx, LOG_H, 1);
   }
-  for (int i = 0; i < u->log_n; i++) {
+  for (int i = 0; log_shown(u) && i < u->log_n; i++) {
     const char *line = u->log[i];
-    if (strstr(line, "wrong") || strstr(line, "reset") || strstr(line, "failed") ||
-        strstr(line, "differ") || strstr(line, "not available") || strstr(line, "with "))
+    const int kind = log_kind(line);
+    if (kind == 2)
       nk_label_colored(ctx, line, NK_TEXT_LEFT, COL_BAD);
-    else if (strstr(line, "temperature") || strstr(line, "Could not"))
+    else if (kind == 1)
       nk_label_colored(ctx, line, NK_TEXT_LEFT, COL_WARN);
     else
       nk_label(ctx, line, NK_TEXT_LEFT);

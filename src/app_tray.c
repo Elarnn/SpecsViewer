@@ -77,7 +77,7 @@ void app_window_hide(struct AppState *S) {
     n.uFlags = NIF_INFO;
     n.dwInfoFlags = NIIF_INFO;
     wcscpy(n.szInfoTitle, L"SpecsViewer is still running");
-    wcscpy(n.szInfo, L"It keeps working in the background. "
+    wcscpy(n.szInfo, L"The sensor overlay stays on. "
                      L"Click the tray icon to open it, right-click to exit.");
     Shell_NotifyIconW(NIM_MODIFY, &n);
   }

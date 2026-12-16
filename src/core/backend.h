@@ -46,6 +46,8 @@ typedef struct GpuInfo {
   int has_luid;    /* adapter LUID known (DXGI): generic D3DKMT/PDH sensors     */
   unsigned int luid_low;
   int luid_high;
+  int has_pci;     /* PCI location known (PnP): the OpenCL test finds the card by it */
+  int pci_bus, pci_dev, pci_fn;
   int is_integrated;          /* integrated GPU (shared system memory)        */
   unsigned int shared_mem_mb; /* DXGI shared system memory budget, MB         */
   char name[96];

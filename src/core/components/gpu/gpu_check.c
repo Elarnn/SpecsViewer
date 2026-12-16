@@ -130,6 +130,19 @@ int enum_basic_display_adapters(GpuInfo *out, int max_out, int skip_nvidia) {
       unsigned ss = hwid_hex_field(hwids, "SUBSYS_");
       g->subsys = ((ss & 0xFFFFu) << 16) | ((ss >> 16) & 0xFFFFu);
     }
+    {
+      /* PCI location: bus number, address = device << 16 | function */
+      DWORD bus = 0, addr = 0;
+      if (SetupDiGetDeviceRegistryPropertyA(h, &dev, SPDRP_BUSNUMBER, &regType, (PBYTE)&bus,
+                                            sizeof(bus), &size) &&
+          SetupDiGetDeviceRegistryPropertyA(h, &dev, SPDRP_ADDRESS, &regType, (PBYTE)&addr,
+                                            sizeof(addr), &size)) {
+        g->has_pci = 1;
+        g->pci_bus = (int)bus;
+        g->pci_dev = (int)(addr >> 16);
+        g->pci_fn  = (int)(addr & 0xFFFF);
+      }
+    }
 
     /* Name, driver version / date from the device's class-driver registry key:
        SPDRP_DRIVER = "{4d36e968-...}\0001"                                */
