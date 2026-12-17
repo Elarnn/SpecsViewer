@@ -9,8 +9,8 @@
      - Benchmark in two parts: the same scene at 1920x1080 for a fixed time
        (render: frames), then an "AI image" for the same time (gpu_ai.h: a
        neural network paints pictures that develop from noise; picture
-       steps), on the tensor cores through CUDA where the card has them
-       (gpu_cuda.h), else on OpenCL. Each part is scored against a reference
+       steps), through CUDA on NVIDIA cards (gpu_cuda.h: on the tensor
+       cores where the card has them), else on OpenCL. Each part is scored against a reference
        card (= 1000 points), the overall score is the geometric mean of both.
    The scene is computed by OpenCL kernels, so the test also runs on cards
    without a graphics adapter (compute-only drivers, mining boards). It runs

@@ -300,6 +300,8 @@ static void layer(Buf *b, int sm80, const char *bias, const char *wt, int slices
   }
 }
 
+static void colour_out(Buf *b, int pal);
+
 static void gen_step(Buf *b, int sm80) {
   char s1[16], s2[16];
   em(b, ".visible .entry ai_step(.param .u64 pin, .param .u64 pout, .param .u64 ppar, .param .u32 pp0,\n"
@@ -407,8 +409,17 @@ static void gen_step(Buf *b, int sm80) {
         "tanh.approx.f32 %%f63, %%f63;\ntanh.approx.f32 %%f64, %%f64;\ntanh.approx.f32 %%f65, %%f65;\n"
         "selp.b32 %%r12, %%r9, %%r10, %%p1;\n"
         "selp.f32 %%f70, %%f10, %%f14, %%p1;\nselp.f32 %%f71, %%f11, %%f15, %%p1;\n"
-        "selp.f32 %%f72, %%f12, %%f16, %%p1;\nselp.f32 %%f73, %%f13, %%f17, %%p1;\n"
-        "ld.global.nc.v2.f32 {%%f66, %%f67}, [%%rd3+%d];\n", OFF_PAL);
+        "selp.f32 %%f72, %%f12, %%f16, %%p1;\nselp.f32 %%f73, %%f13, %%f17, %%p1;\n");
+  colour_out(b, OFF_PAL);
+  em(b, "DONE:\nret;\n}\n");
+}
+
+/* the end of a step for one pixel: %f63 .. %f65 = the outputs (after tanh),
+   %f70 .. %f73 its colour, %r12 its index, %f3 = k; the palette at [%rd3 +
+   pal], the pictures at [%rd2] */
+static void colour_out(Buf *b, int pal) {
+  char s1[16], s2[16];
+  em(b, "ld.global.nc.v2.f32 {%%f66, %%f67}, [%%rd3+%d];\n", pal);
   /* palette: 0.5 + 0.5 cos(2 pi (0.5 + 0.5 o0 + (0, 0.3, 0.6) P1 + P0)) */
   em(b, "fma.rn.f32 %%f74, %%f63, %s, %s;\n", fl(0.5f, s1), fl(0.5f, s2));
   em(b, "add.f32 %%f74, %%f74, %%f66;\nmul.f32 %%f74, %%f74, %s;\n", fl(6.2831853f, s1));
@@ -427,8 +438,174 @@ static void gen_step(Buf *b, int sm80) {
        74 + i, 70 + i, 81 + i, 70 + i);
   em(b, "neg.f32 %%f84, %%f73;\nfma.rn.f32 %%f84, %%f84, %%f3, %%f73;\n"
         "mul.wide.u32 %%rd14, %%r12, 16;\nadd.u64 %%rd14, %%rd2, %%rd14;\n"
-        "st.global.v4.f32 [%%rd14], {%%f81, %%f82, %%f83, %%f84};\n"
-        "DONE:\nret;\n}\n");
+        "st.global.v4.f32 [%%rd14], {%%f81, %%f82, %%f83, %%f84};\n");
+}
+
+/* ---------- FP32 path (no FP16 matrix instructions: Maxwell, Pascal, Volta)
+
+   The parameter buffer of gpu_ai.c as it is (weights [input][column], see
+   its comment). A block computes F_TP pixels; their activations stay in
+   shared memory (128 rows x F_TP), the weights pass through it in slices of
+   F_KT rows (two buffers: the next slice is loaded into registers while one
+   is computed). A thread computes 8 pixels x 8 neurons, an outer product per
+   input: pixels 4 tp .. 4 tp + 3 and 32 + 4 tp .. + 3, columns 4 tn .. + 3
+   and 64 + 4 tn .. + 3 (tp = tid % 8, tn = tid / 8). */
+
+#define F_TP   64
+#define F_NTH  128
+#define F_KT   16
+#define F_PF   (F_KT * 32 / F_NTH)            /* float4 of a slice per thread */
+#define F_PAR_BYTES ((size_t)GPU_AI_PARAMS * 4)
+
+/* x = tanh(x) = 1 - 2 / (e^2x + 1) (as gpu_ai.c) */
+static void ftanh(Buf *b, const char *x) {
+  char s1[16];
+  em(b, "mul.f32 %%f13, %s, %s;\nex2.approx.ftz.f32 %%f13, %%f13;\nadd.f32 %%f13, %%f13, 0f3F800000;\n"
+        "rcp.approx.ftz.f32 %%f13, %%f13;\nfma.rn.f32 %s, %%f13, 0fC0000000, 0f3F800000;\n",
+     x, fl(2.0f * 1.44269504f, s1), x);
+}
+
+/* a layer on the block's pixels: weights [%rd5] (slices x F_KT rows of 128),
+   biases [%rd6]; the outputs (sine or tanh) replace the activations */
+static void f_layer(Buf *b, int slices, int sine, const char *tag) {
+  em(b, "mul.wide.u32 %%rd7, %%r8, 16;\nadd.u64 %%rd7, %%rd6, %%rd7;\n"
+        "ld.global.nc.v4.f32 {%%w0, %%w1, %%w2, %%w3}, [%%rd7];\n"
+        "ld.global.nc.v4.f32 {%%w4, %%w5, %%w6, %%w7}, [%%rd7+256];\n");
+  for (int i = 0; i < 64; i++) em(b, "mov.f32 %%c%d, %%w%d;\n", i, i % 8);
+  /* slice 0 into buffer 0, slice 1 into the registers */
+  em(b, "mul.wide.u32 %%rd8, %%r2, 16;\nadd.u64 %%rd8, %%rd5, %%rd8;\n");
+  for (int m = 0; m < F_PF; m++)
+    em(b, "ld.global.nc.v4.f32 {%%v%d, %%v%d, %%v%d, %%v%d}, [%%rd8+%d];\n",
+       4 * m, 4 * m + 1, 4 * m + 2, 4 * m + 3, m * F_NTH * 16);
+  for (int m = 0; m < F_PF; m++)
+    em(b, "st.shared.v4.f32 [%%r14+%d], {%%v%d, %%v%d, %%v%d, %%v%d};\n",
+       m * F_NTH * 16, 4 * m, 4 * m + 1, 4 * m + 2, 4 * m + 3);
+  if (slices > 1) {
+    em(b, "add.u64 %%rd8, %%rd8, %d;\n", F_KT * 512);
+    for (int m = 0; m < F_PF; m++)
+      em(b, "ld.global.nc.v4.f32 {%%v%d, %%v%d, %%v%d, %%v%d}, [%%rd8+%d];\n",
+         4 * m, 4 * m + 1, 4 * m + 2, 4 * m + 3, m * F_NTH * 16);
+  }
+  em(b, "bar.sync 0;\nmov.u32 %%r15, 0;\nmov.u32 %%r16, 0;\nshl.b32 %%r17, %%r7, 4;\nadd.u32 %%r17, %%r17, %%r9;\n"
+        "L%s:\nadd.u32 %%r19, %%r18, %%r16;\n", tag);
+  for (int kk = 0; kk < F_KT; kk++) {
+    em(b, "ld.shared.v4.f32 {%%a0, %%a1, %%a2, %%a3}, [%%r17+%d];\n"
+          "ld.shared.v4.f32 {%%a4, %%a5, %%a6, %%a7}, [%%r17+%d];\n"
+          "ld.shared.v4.f32 {%%w0, %%w1, %%w2, %%w3}, [%%r19+%d];\n"
+          "ld.shared.v4.f32 {%%w4, %%w5, %%w6, %%w7}, [%%r19+%d];\n",
+       kk * F_TP * 4, kk * F_TP * 4 + F_TP * 2, kk * 512, kk * 512 + 256);
+    for (int i = 0; i < 8; i++)
+      for (int j = 0; j < 8; j++)
+        em(b, "fma.rn.f32 %%c%d, %%a%d, %%w%d, %%c%d;\n", 8 * i + j, i, j, 8 * i + j);
+  }
+  /* next slice: store the one in the registers, load the one after it */
+  em(b, "add.u32 %%r17, %%r17, %d;\nxor.b32 %%r16, %%r16, %d;\nadd.u32 %%r15, %%r15, 1;\n"
+        "setp.lt.u32 %%p2, %%r15, %d;\n@!%%p2 bra S%s;\nadd.u32 %%r20, %%r14, %%r16;\n",
+     F_KT * F_TP * 4, F_KT * 512, slices, tag);
+  for (int m = 0; m < F_PF; m++)
+    em(b, "st.shared.v4.f32 [%%r20+%d], {%%v%d, %%v%d, %%v%d, %%v%d};\n",
+       m * F_NTH * 16, 4 * m, 4 * m + 1, 4 * m + 2, 4 * m + 3);
+  em(b, "add.u32 %%r21, %%r15, 1;\nsetp.lt.u32 %%p3, %%r21, %d;\n@%%p3 add.u64 %%rd8, %%rd8, %d;\n",
+     slices, F_KT * 512);
+  for (int m = 0; m < F_PF; m++)
+    em(b, "@%%p3 ld.global.nc.v4.f32 {%%v%d, %%v%d, %%v%d, %%v%d}, [%%rd8+%d];\n",
+       4 * m, 4 * m + 1, 4 * m + 2, 4 * m + 3, m * F_NTH * 16);
+  em(b, "S%s:\nbar.sync 0;\n@%%p2 bra L%s;\n", tag, tag);
+  /* the activation; column c = 4 tn + jj + 64 h is neuron n = (tn >> 1) + 8 h
+     + 64 (tn & 1) + 16 jj, row n of the activations ([%r22] = row (tn >> 1)
+     + 64 (tn & 1), this thread's first pixel) */
+  for (int i = 0; i < 64; i++) {
+    char c[8];
+    sprintf(c, "%%c%d", i);
+    if (sine) em(b, "sin.approx.ftz.f32 %s, %s;\n", c, c);
+    else ftanh(b, c);
+  }
+  for (int j = 0; j < 8; j++)
+    for (int ih = 0; ih < 2; ih++)
+      em(b, "st.shared.v4.f32 [%%r22+%d], {%%c%d, %%c%d, %%c%d, %%c%d};\n",
+         (8 * (j >> 2) + 16 * (j & 3)) * F_TP * 4 + ih * F_TP * 2,
+         32 * ih + j, 32 * ih + 8 + j, 32 * ih + 16 + j, 32 * ih + 24 + j);
+  em(b, "bar.sync 0;\n");
+}
+
+static void gen_step_f32(Buf *b) {
+  char s1[16], s2[16];
+  const int G = F_NTH / F_TP; /* threads per pixel while making the inputs */
+  em(b, ".visible .entry ai_step(.param .u64 pin, .param .u64 pout, .param .u64 ppar, .param .u32 pp0,\n"
+        "  .param .f32 pst, .param .f32 pct, .param .f32 pk)\n.maxntid %d, 1, 1\n.minnctapersm 2\n{\n"
+        ".shared .align 16 .b8 sact[%d];\n.shared .align 16 .b8 swt[%d];\n"
+        ".reg .pred %%p<8>;\n.reg .b32 %%r<40>;\n.reg .b64 %%rd<20>;\n.reg .f32 %%f<90>;\n"
+        ".reg .f32 %%c<64>;\n.reg .f32 %%a<8>;\n.reg .f32 %%w<8>;\n.reg .f32 %%v<%d>;\n"
+        "ld.param.u64 %%rd1, [pin];\ncvta.to.global.u64 %%rd1, %%rd1;\n"
+        "ld.param.u64 %%rd2, [pout];\ncvta.to.global.u64 %%rd2, %%rd2;\n"
+        "ld.param.u64 %%rd3, [ppar];\ncvta.to.global.u64 %%rd3, %%rd3;\n"
+        "ld.param.u32 %%r1, [pp0];\nld.param.f32 %%f1, [pst];\nld.param.f32 %%f2, [pct];\nld.param.f32 %%f3, [pk];\n"
+        "mov.u32 %%r2, %%tid.x;\nmov.u32 %%r3, %%ctaid.x;\n"
+        "mul.lo.u32 %%r4, %%r3, %d;\nadd.u32 %%r4, %%r4, %%r1;\n"
+        "rem.u32 %%r5, %%r2, %d;\ndiv.u32 %%r6, %%r2, %d;\n"
+        "and.b32 %%r7, %%r2, 7;\nshr.u32 %%r8, %%r2, 3;\n"
+        "mov.u32 %%r9, sact;\nmov.u32 %%r10, swt;\n"
+        "shl.b32 %%r13, %%r5, 2;\nadd.u32 %%r13, %%r13, %%r9;\n"
+        "shl.b32 %%r14, %%r2, 4;\nadd.u32 %%r14, %%r14, %%r10;\n"
+        "shl.b32 %%r18, %%r8, 4;\nadd.u32 %%r18, %%r18, %%r10;\n"
+        "shr.u32 %%r22, %%r8, 1;\nand.b32 %%r23, %%r8, 1;\nshl.b32 %%r23, %%r23, 6;\nadd.u32 %%r22, %%r22, %%r23;\n"
+        "mul.lo.u32 %%r22, %%r22, %d;\nadd.u32 %%r22, %%r22, %%r9;\nshl.b32 %%r23, %%r7, 4;\nadd.u32 %%r22, %%r22, %%r23;\n"
+        "add.u32 %%r11, %%r4, %%r5;\n",
+     F_NTH, H * F_TP * 4, 2 * F_KT * 512, 4 * F_PF, F_TP, F_TP, F_TP, F_TP * 4);
+  /* the inputs of pixel q = %r11 (x, y as in gen_step) into the rows of the
+     activations; thread group g of G makes the Fourier features g 24 / G .. */
+  em(b, "and.b32 %%r30, %%r11, 511;\ncvt.rn.f32.u32 %%f4, %%r30;\nfma.rn.f32 %%f4, %%f4, %s, %s;\n",
+     fl(2.0f / GPU_AI_W, s1), fl(1.0f / GPU_AI_W - 1.0f, s2));
+  em(b, "shr.u32 %%r30, %%r11, 9;\nand.b32 %%r30, %%r30, 511;\ncvt.rn.f32.u32 %%f5, %%r30;\nfma.rn.f32 %%f5, %%f5, %s, %s;\n",
+     fl(2.0f / GPU_AI_H, s1), fl(1.0f / GPU_AI_H - 1.0f, s2));
+  for (int g = 0; g < G; g++) {
+    em(b, "FG%d:\nsetp.ne.u32 %%p1, %%r6, %d;\n@%%p1 bra FG%d;\n", g, g, g + 1);
+    if (g == 0) {
+      em(b, "st.shared.f32 [%%r13], %%f4;\nst.shared.f32 [%%r13+%d], %%f5;\n"
+            "mul.f32 %%f6, %%f4, %%f4;\nfma.rn.f32 %%f6, %%f5, %%f5, %%f6;\nsqrt.approx.ftz.f32 %%f6, %%f6;\n"
+            "st.shared.f32 [%%r13+%d], %%f6;\n"
+            "mul.wide.u32 %%rd4, %%r11, 16;\nadd.u64 %%rd4, %%rd1, %%rd4;\n"
+            "ld.global.nc.v4.f32 {%%f20, %%f21, %%f22, %%f23}, [%%rd4];\n",
+         F_TP * 4, 2 * F_TP * 4);
+      for (int i = 0; i < 3; i++)
+        em(b, "fma.rn.f32 %%f24, %%f%d, %s, %s;\nst.shared.f32 [%%r13+%d], %%f24;\n",
+           20 + i, fl(0.2f, s1), fl(-0.1f, s2), (3 + i) * F_TP * 4);
+      em(b, "st.shared.f32 [%%r13+%d], %%f1;\nst.shared.f32 [%%r13+%d], %%f2;\n", 6 * F_TP * 4, 7 * F_TP * 4);
+    }
+    for (int i = 24 * g / G; i < 24 * (g + 1) / G; i++)
+      em(b, "ld.global.nc.v4.f32 {%%f8, %%f9, %%f10, %%f11}, [%%rd3+%d];\n"
+            "fma.rn.f32 %%f12, %%f9, %%f5, %%f10;\nfma.rn.f32 %%f12, %%f8, %%f4, %%f12;\n"
+            "sin.approx.ftz.f32 %%f12, %%f12;\nst.shared.f32 [%%r13+%d], %%f12;\n",
+         16 * i, (8 + i) * F_TP * 4);
+    em(b, "bra.uni FEND;\n");
+  }
+  em(b, "FG%d:\nFEND:\nbar.sync 0;\n", G);
+
+  /* layer 1: 32 -> 128, sine; 4 layers 128 -> 128, tanh */
+  em(b, "add.u64 %%rd5, %%rd3, %d;\nadd.u64 %%rd6, %%rd3, %d;\n", O_W1 * 4, O_B1 * 4);
+  f_layer(b, NFEAT / F_KT, 1, "1");
+  em(b, "add.u64 %%rd9, %%rd3, %d;\nmov.u32 %%r24, 0;\nHL:\nmov.u64 %%rd5, %%rd9;\nadd.u64 %%rd6, %%rd9, %d;\n",
+     O_WH * 4, H * H * 4);
+  f_layer(b, H / F_KT, 0, "H");
+  em(b, "add.u64 %%rd9, %%rd9, %d;\nadd.u32 %%r24, %%r24, 1;\nsetp.lt.u32 %%p4, %%r24, %d;\n@%%p4 bra HL;\n",
+     LSZ * 4, GPU_AI_LAYERS);
+
+  /* output: 128 -> 3, a thread per pixel */
+  em(b, "setp.ge.u32 %%p5, %%r2, %d;\n@%%p5 bra FDONE;\n"
+        "mov.f32 %%f30, 0f00000000;\nmov.f32 %%f31, 0f00000000;\nmov.f32 %%f32, 0f00000000;\n"
+        "add.u64 %%rd10, %%rd3, %d;\n", F_TP, O_WO * 4);
+  for (int j = 0; j < H; j++)
+    em(b, "ld.shared.f32 %%f33, [%%r13+%d];\nld.global.nc.v4.f32 {%%f34, %%f35, %%f36, %%f37}, [%%rd10+%d];\n"
+          "fma.rn.f32 %%f30, %%f33, %%f34, %%f30;\nfma.rn.f32 %%f31, %%f33, %%f35, %%f31;\n"
+          "fma.rn.f32 %%f32, %%f33, %%f36, %%f32;\n", j * F_TP * 4, 16 * j);
+  em(b, "mov.f32 %%f63, %%f30;\nmov.f32 %%f64, %%f31;\nmov.f32 %%f65, %%f32;\n");
+  ftanh(b, "%f63");
+  ftanh(b, "%f64");
+  ftanh(b, "%f65");
+  em(b, "mov.u32 %%r12, %%r11;\nmul.wide.u32 %%rd4, %%r11, 16;\nadd.u64 %%rd4, %%rd1, %%rd4;\n"
+        "ld.global.nc.v4.f32 {%%f70, %%f71, %%f72, %%f73}, [%%rd4];\n");
+  colour_out(b, O_PAL * 4);
+  em(b, "FDONE:\nret;\n}\n");
 }
 
 static void gen_hash(Buf *b, const char *r) {
@@ -531,11 +708,17 @@ static void gen_misc(Buf *b) {
         "CDONE:\nret;\n}\n");
 }
 
-static char *make_ptx(int sm80) {
+/* sm: 80 = mma.m16n8k16, 75 = mma.m16n8k8, else FP32 */
+static char *make_ptx(int sm) {
   Buf b = { (char *)malloc(1 << 17), 0, 1 << 17, 0 };
   if (!b.p) return NULL;
-  em(&b, ".version 7.0\n.target %s\n.address_size 64\n\n", sm80 ? "sm_80" : "sm_75");
-  gen_step(&b, sm80);
+  if (sm >= 75) {
+    em(&b, ".version 7.0\n.target %s\n.address_size 64\n\n", sm >= 80 ? "sm_80" : "sm_75");
+    gen_step(&b, sm >= 80);
+  } else {
+    em(&b, ".version 6.0\n.target sm_50\n.address_size 64\n\n");
+    gen_step_f32(&b);
+  }
   gen_misc(&b);
   if (b.bad) { free(b.p); return NULL; }
   return b.p;
@@ -545,6 +728,9 @@ static char *make_ptx(int sm80) {
 /* ---------- the engine ------------------------------------------------------ */
 
 #define CMP_RING  4
+#ifndef CU_FORCE_FP32
+#define CU_FORCE_FP32 0 /* tests: the FP32 kernel on any GPU */
+#endif
 #define PIC_BYTES ((size_t)GPU_AI_W * GPU_AI_H * 16)
 
 struct CuAi {
@@ -569,7 +755,9 @@ struct CuAi {
   CUevent    marks[CU_AI_MARKS];
   int        mark_set[CU_AI_MARKS];
   int        err;
+  int        sm;            /* make_ptx's sm: 80, 75 or 0 (FP32)           */
   int        tensor;
+  size_t     par_bytes;     /* parameters of a picture                    */
 };
 
 static int ck(CuAi *a, CUresult r) {
@@ -577,7 +765,7 @@ static int ck(CuAi *a, CUresult r) {
   return r == CUDA_SUCCESS;
 }
 
-const char *cu_ai_units(const CuAi *a) { return a->tensor ? "tensor cores" : "FP16"; }
+const char *cu_ai_units(const CuAi *a) { return a->tensor ? "tensor cores" : a->sm ? "FP16" : "FP32"; }
 int cu_ai_error(const CuAi *a) { return a->err; }
 
 void cu_ai_close(CuAi *a) {
@@ -649,16 +837,18 @@ CuAi *cu_ai_open(const GpuClDevice *d, int max_batch, int max_view, char *why, s
   g_cu.DeviceGetAttribute(&minor, ATTR_CC_MINOR, a->dev);
   g_cu.DeviceGetName(name, sizeof(name), a->dev);
   const int cc = major * 10 + minor;
-  if (cc < 75) {
-    snprintf(why, why_n, "compute capability %d.%d: no FP16 matrix instructions", major, minor);
+  if (cc < 50) {
+    snprintf(why, why_n, "compute capability %d.%d is too old", major, minor);
     free(a);
     return NULL;
   }
-  /* Turing chips without tensor cores (GTX 16, MX, Quadro T400 .. T2000)
-     run the matrix instructions on their FP16 units */
-  a->tensor = !(cc == 75 && (contains(name, "GTX") || contains(name, " MX") || contains(name, " T4") ||
+  /* FP16 matrix instructions from Turing on; Turing chips without tensor
+     cores (GTX 16, MX, Quadro T400 .. T2000) run them on their FP16 units */
+  a->sm = CU_FORCE_FP32 || cc < 75 ? 0 : cc >= 80 ? 80 : 75;
+  a->par_bytes = a->sm ? PAR_BYTES : F_PAR_BYTES;
+  a->tensor = a->sm && (!(cc == 75 && (contains(name, "GTX") || contains(name, " MX") || contains(name, " T4") ||
                              contains(name, " T5") || contains(name, " T6") || contains(name, " T1") ||
-                             contains(name, " T2"))) || contains(name, "Tesla T4");
+                             contains(name, " T2"))) || contains(name, "Tesla T4"));
 
   if (g_cu.DevicePrimaryCtxRetain(&a->ctx, a->dev) != CUDA_SUCCESS) {
     snprintf(why, why_n, "CUDA context failed");
@@ -666,7 +856,7 @@ CuAi *cu_ai_open(const GpuClDevice *d, int max_batch, int max_view, char *why, s
     return NULL;
   }
   ck(a, g_cu.CtxSetCurrent(a->ctx));
-  char *ptx = make_ptx(cc >= 80);
+  char *ptx = make_ptx(a->sm);
   if (!ptx) { snprintf(why, why_n, "out of memory"); cu_ai_close(a); return NULL; }
   char log[1024] = "";
   int opt[2] = { JIT_ERROR_LOG_BUFFER, JIT_ERROR_LOG_SIZE };
@@ -689,14 +879,14 @@ CuAi *cu_ai_open(const GpuClDevice *d, int max_batch, int max_view, char *why, s
   ck(a, g_cu.EventCreate(&a->hand, EVENT_DISABLE_TIMING));
   a->max_batch = max_batch < 1 ? 1 : max_batch;
   const size_t vmax = (size_t)max_view * (size_t)max_view * 4;
-  ck(a, g_cu.MemAlloc(&a->par, PAR_BYTES * (size_t)a->max_batch));
+  ck(a, g_cu.MemAlloc(&a->par, a->par_bytes * (size_t)a->max_batch));
   for (int i = 0; i < 3; i++) ck(a, g_cu.MemAlloc(&a->x[i], PIC_BYTES * (size_t)a->max_batch));
   ck(a, g_cu.MemAlloc(&a->cmp, CMP_RING * 8));
   ck(a, g_cu.MemAllocHost((void **)&a->cmp_pin, CMP_RING * 8));
   for (int i = 0; i < 2; i++) {
     ck(a, g_cu.MemAlloc(&a->view[i], vmax));
     ck(a, g_cu.MemAllocHost(&a->view_pin[i], vmax));
-    ck(a, g_cu.MemAllocHost(&a->stage[i], PAR_BYTES * (size_t)a->max_batch));
+    ck(a, g_cu.MemAllocHost(&a->stage[i], a->par_bytes * (size_t)a->max_batch));
     ck(a, g_cu.EventCreate(&a->view_ev[i], EVENT_DISABLE_TIMING));
     ck(a, g_cu.EventCreate(&a->stage_ev[i], EVENT_DISABLE_TIMING));
   }
@@ -719,9 +909,13 @@ void cu_ai_new_batch(CuAi *a, int x, unsigned first, int n) {
   const int s = a->stage_i;
   a->stage_i ^= 1;
   if (a->stage_used[s]) ck(a, g_cu.EventSynchronize(a->stage_ev[s]));
-  for (int p = 0; p < n; p++)
-    make_params((uint8_t *)a->stage[s] + PAR_BYTES * (size_t)p, 0x5EED0000u + first + (unsigned)p);
-  ck(a, g_cu.MemcpyHtoDAsync(a->par, a->stage[s], PAR_BYTES * (size_t)n, a->sa));
+  for (int p = 0; p < n; p++) {
+    uint8_t *out = (uint8_t *)a->stage[s] + a->par_bytes * (size_t)p;
+    const uint32_t seed = 0x5EED0000u + first + (unsigned)p;
+    if (a->sm) make_params(out, seed);
+    else for (uint32_t i = 0; i < GPU_AI_PARAMS; i++) ((float *)out)[i] = param(i, seed);
+  }
+  ck(a, g_cu.MemcpyHtoDAsync(a->par, a->stage[s], a->par_bytes * (size_t)n, a->sa));
   ck(a, g_cu.EventRecord(a->stage_ev[s], a->sa));
   a->stage_used[s] = 1;
   for (int p = 0; p < n; p++) {
@@ -743,9 +937,10 @@ void cu_ai_step(CuAi *a, int in, int out, int s, int n) {
   unsigned p0 = 0;
   for (int p = 0; p < n; p++) {
     CUdeviceptr xi = a->x[in] + PIC_BYTES * (size_t)p, xo = a->x[out] + PIC_BYTES * (size_t)p;
-    CUdeviceptr pp = a->par + PAR_BYTES * (size_t)p;
+    CUdeviceptr pp = a->par + a->par_bytes * (size_t)p;
     void *args[] = { &xi, &xo, &pp, &p0, &st, &ct, &k };
-    launch(a, a->f_step, GPU_AI_W * GPU_AI_H / STEP_BLOCK_PX, 1, 128, 1, args);
+    if (a->sm) launch(a, a->f_step, GPU_AI_W * GPU_AI_H / STEP_BLOCK_PX, 1, 128, 1, args);
+    else launch(a, a->f_step, GPU_AI_W * GPU_AI_H / F_TP, 1, F_NTH, 1, args);
   }
   g_cu.StreamQuery(a->sa); /* hands the batch to the GPU (WDDM) */
 }

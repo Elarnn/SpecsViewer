@@ -2,12 +2,14 @@
 
 /* CUDA path of the AI part of the GPU benchmark (gpu_ai.h): the same network
    on the matrix units (tensor cores) of NVIDIA cards from the RTX 20 series
-   on, which OpenCL cannot use.
+   on, which OpenCL cannot use; on older NVIDIA cards (Maxwell, Pascal,
+   Volta) as FP32 matrix products, faster than NVIDIA's OpenCL compiler
+   makes them.
 
    nvcuda.dll (part of the NVIDIA driver) is loaded at run time and the
    kernels are generated here as PTX, which the driver compiles for the card:
    no CUDA toolkit is needed. Matrix products in FP16 with FP32 sums, the
-   activations in FP16; the weights and the starting noise are the ones of
+   activations in FP16 (in FP32 on the older cards); the weights and the starting noise are the ones of
    the OpenCL path (same seeds), so the pictures are the same up to rounding.
 
    All work runs in order on one stream of the card; reads back to the host
@@ -23,14 +25,14 @@ typedef struct CuAi CuAi;
 #define CU_AI_MARKS    8   /* marks for throttling, see cu_ai_mark        */
 
 /* The CUDA device of an OpenCL device (by PCI location, else by name) if it
-   can run the kernels (compute capability 7.5 or newer); NULL otherwise,
+   can run the kernels (compute capability 5.0 or newer); NULL otherwise,
    with the reason in why. max_batch: pictures of a batch at most;
    max_view: the largest side of a cu_ai_view. */
 CuAi *cu_ai_open(const struct GpuClDevice *d, int max_batch, int max_view, char *why, size_t why_n);
 void  cu_ai_close(CuAi *a);
 
-/* "tensor cores" or "FP16" (cards of compute capability 7.5 without tensor
-   cores: GTX 16, MX, Quadro T) */
+/* "tensor cores", "FP16" (cards of compute capability 7.5 without tensor
+   cores: GTX 16, MX, Quadro T) or "FP32" (below 7.5) */
 const char *cu_ai_units(const CuAi *a);
 /* first failed CUDA call (a CUresult), 0 = none */
 int   cu_ai_error(const CuAi *a);

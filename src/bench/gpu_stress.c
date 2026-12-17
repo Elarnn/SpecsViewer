@@ -374,8 +374,7 @@ typedef struct Ctx {
 
   cl_event marks[FRAME_RING];
 
-  /* AI part (benchmark): on CUDA (cu) where the card has the matrix
-     instructions, else on OpenCL: network parameters of each picture of a
+  /* AI part (benchmark): on CUDA (cu) on NVIDIA cards, else on OpenCL: network parameters of each picture of a
      batch, the batch (two copies, a step reads one and writes the other),
      a repeated step's result */
   CuAi      *cu;
@@ -642,8 +641,8 @@ static int alloc_fin_host(Ctx *c) {
   return 1;
 }
 
-/* The AI part (benchmark only): CUDA where the card has it (the matrix
-   units), else the OpenCL program and its buffers. A step's work-group
+/* The AI part (benchmark only): CUDA where the card has it (NVIDIA), else
+   the OpenCL program and its buffers. A step's work-group
    keeps a tile of pixels in local memory: the largest tile the device takes.
    Intel GPUs run 8 neurons a work-item faster, the others 16. */
 static int build_ai(Ctx *c) {
