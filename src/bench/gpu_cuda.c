@@ -454,6 +454,7 @@ static void colour_out(Buf *b, int pal) {
 #define F_TP   64
 #define F_NTH  128
 #define F_KT   16
+#define F_UN   4      /* rows per turn of the inner loop, see f_layer */
 #define F_PF   (F_KT * 32 / F_NTH)            /* float4 of a slice per thread */
 #define F_PAR_BYTES ((size_t)GPU_AI_PARAMS * 4)
 
@@ -488,7 +489,11 @@ static void f_layer(Buf *b, int slices, int sine, const char *tag) {
   }
   em(b, "bar.sync 0;\nmov.u32 %%r15, 0;\nmov.u32 %%r16, 0;\nshl.b32 %%r17, %%r7, 4;\nadd.u32 %%r17, %%r17, %%r9;\n"
         "L%s:\nadd.u32 %%r19, %%r18, %%r16;\n", tag);
-  for (int kk = 0; kk < F_KT; kk++) {
+  /* Unrolled only F_UN rows deep: in a longer body the compiler moves so many
+     loads ahead that the registers run out (measured on a GTX 1080 and a
+     P102-100: 16 rows -24%, 8 rows -5%, 2 rows -6%). */
+  em(b, "mov.u32 %%r25, 0;\nM%s:\n.pragma \"nounroll\";\n", tag);
+  for (int kk = 0; kk < F_UN; kk++) {
     em(b, "ld.shared.v4.f32 {%%a0, %%a1, %%a2, %%a3}, [%%r17+%d];\n"
           "ld.shared.v4.f32 {%%a4, %%a5, %%a6, %%a7}, [%%r17+%d];\n"
           "ld.shared.v4.f32 {%%w0, %%w1, %%w2, %%w3}, [%%r19+%d];\n"
@@ -499,9 +504,11 @@ static void f_layer(Buf *b, int slices, int sine, const char *tag) {
         em(b, "fma.rn.f32 %%c%d, %%a%d, %%w%d, %%c%d;\n", 8 * i + j, i, j, 8 * i + j);
   }
   /* next slice: store the one in the registers, load the one after it */
-  em(b, "add.u32 %%r17, %%r17, %d;\nxor.b32 %%r16, %%r16, %d;\nadd.u32 %%r15, %%r15, 1;\n"
+  em(b, "add.u32 %%r17, %%r17, %d;\nadd.u32 %%r19, %%r19, %d;\nadd.u32 %%r25, %%r25, 1;\n"
+        "setp.lt.u32 %%p6, %%r25, %d;\n@%%p6 bra M%s;\n", F_UN * F_TP * 4, F_UN * 512, F_KT / F_UN, tag);
+  em(b, "xor.b32 %%r16, %%r16, %d;\nadd.u32 %%r15, %%r15, 1;\n"
         "setp.lt.u32 %%p2, %%r15, %d;\n@!%%p2 bra S%s;\nadd.u32 %%r20, %%r14, %%r16;\n",
-     F_KT * F_TP * 4, F_KT * 512, slices, tag);
+     F_KT * 512, slices, tag);
   for (int m = 0; m < F_PF; m++)
     em(b, "st.shared.v4.f32 [%%r20+%d], {%%v%d, %%v%d, %%v%d, %%v%d};\n",
        m * F_NTH * 16, 4 * m, 4 * m + 1, 4 * m + 2, 4 * m + 3);
