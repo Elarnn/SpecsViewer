@@ -641,6 +641,12 @@ static int alloc_fin_host(Ctx *c) {
   return 1;
 }
 
+static void set_ai_units(GpuStressState *st, const char *units) {
+  EnterCriticalSection(&st->cs);
+  snprintf(st->ai_units, sizeof(st->ai_units), "%s", units);
+  LeaveCriticalSection(&st->cs);
+}
+
 /* The AI part (benchmark only): CUDA where the card has it (NVIDIA), else
    the OpenCL program and its buffers. A step's work-group
    keeps a tile of pixels in local memory: the largest tile the device takes.
@@ -650,6 +656,7 @@ static int build_ai(Ctx *c) {
   c->cu = cu_ai_open(c->dev, GPU_AI_BATCH_MAX, PREVIEW_MAX, why, sizeof(why));
   if (c->cu) {
     c->ai_max_batch = GPU_AI_BATCH_MAX;
+    set_ai_units(c->st, cu_ai_units(c->cu));
     gs_log(c->st, "AI part on CUDA (%s)", cu_ai_units(c->cu));
     if (!alloc_fin_host(c)) {
       gs_log(c->st, "AI part: not enough memory");
@@ -657,6 +664,7 @@ static int build_ai(Ctx *c) {
     }
     return 1;
   }
+  set_ai_units(c->st, "OpenCL");
   if (c->dev->vendor_id == 0x10DE) gs_log(c->st, "AI part on OpenCL: %s", why);
 
   const ClApi *cl = c->cl;
@@ -1917,6 +1925,7 @@ int gpu_stress_start(GpuStressState *st, int benchmark, int mode, int res, doubl
   st->vram_tested_mb = 0;
   st->bench_phase = 0;
   st->adapter[0] = 0;
+  st->ai_units[0] = 0;
   st->log_count = 0;
   st->stop_reason_temp = 0;
   LeaveCriticalSection(&st->cs);
@@ -1981,6 +1990,7 @@ void gpu_stress_read_ui(GpuStressState *st, GpuStressUi *out) {
   out->vram_tested_mb = st->vram_tested_mb;
   out->bench_phase  = st->bench_phase;
   memcpy(out->adapter, st->adapter, sizeof(out->adapter));
+  memcpy(out->ai_units, st->ai_units, sizeof(out->ai_units));
   out->vram_mb = st->vram_mb;
   out->load_avg = st->load_n > 0 ? st->load_sum / st->load_n : -1.0;
   out->limits   = st->limits;

@@ -101,6 +101,7 @@ typedef struct GpuStressState {
   long long ai_images;            /* pictures finished in the AI part     */
   double ai_rate_now;             /* steps per second                     */
   double ai_rate_avg;
+  char   ai_units[16];            /* what ran the AI part: cu_ai_units or "OpenCL" */
   long long checks;               /* core checks verified                 */
   long long core_errors;          /* core checks with a wrong result      */
   long long vram_errors;          /* wrong VRAM words                     */
@@ -128,6 +129,7 @@ typedef struct GpuStressUi {
   double fps_now, fps_avg;
   long long ai_steps, ai_images;
   double ai_rate_now, ai_rate_avg;
+  char   ai_units[16];
   double render_pts, ai_pts, total_pts; /* benchmark score (DONE)        */
   long long checks, core_errors, vram_errors;
   unsigned long long vram_tested_mb;

@@ -19,12 +19,18 @@
 
 #define HTTP_FLAGS (BENCH_SERVER_SECURE ? WINHTTP_FLAG_SECURE : 0)
 
+/* Covers all addresses of the server together: WinHTTP tries them one after
+   another and gives up on a dead one only after 21 s (some networks reach one
+   of Cloudflare's two addresses only). Later requests of the process go
+   straight to the address that answered. */
+#define CONNECT_TIMEOUT_MS 30000
+
 static char *http_get(const wchar_t *host, const wchar_t *path) {
     HINTERNET hS = WinHttpOpen(L"SpecsViewer/1.0",
         WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
         WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!hS) return NULL;
-    WinHttpSetTimeouts(hS, 10000, 10000, 15000, 15000);
+    WinHttpSetTimeouts(hS, 10000, CONNECT_TIMEOUT_MS, 15000, 15000);
 
     HINTERNET hC = WinHttpConnect(hS, host, BENCH_SERVER_PORT, 0);
     if (!hC) { WinHttpCloseHandle(hS); return NULL; }
@@ -69,7 +75,7 @@ static int http_post_json(const wchar_t *host, const wchar_t *path, const char *
         WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
         WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!hS) return 0;
-    WinHttpSetTimeouts(hS, 10000, 10000, 15000, 15000);
+    WinHttpSetTimeouts(hS, 10000, CONNECT_TIMEOUT_MS, 15000, 15000);
 
     HINTERNET hC = WinHttpConnect(hS, host, BENCH_SERVER_PORT, 0);
     if (!hC) { WinHttpCloseHandle(hS); return 0; }
@@ -336,8 +342,8 @@ void bench_sync_submit(BenchSyncState *bs, const char *cpu_name,
 typedef struct {
     BenchSyncState *bs;
     char      gpu_name[128];
-    long long score;
-    double    fps_avg;
+    long long frames, ai_steps;
+    char      ai_units[16];
     int       vram_mb;
     double    load_avg;
 } GpuSubmitCtx;
@@ -348,6 +354,8 @@ static void gpu_submit_done(BenchSyncState *bs, BenchSubmitStatus st, const char
     LeaveCriticalSection(&bs->cs);
     InterlockedExchange(&bs->gpu_submit_status, (LONG)st);
 }
+
+static void fetch_gpu_refs(BenchSyncState *bs);
 
 static DWORD WINAPI gpu_submit_worker(LPVOID param) {
     GpuSubmitCtx *ctx = (GpuSubmitCtx *)param;
@@ -372,8 +380,9 @@ static DWORD WINAPI gpu_submit_worker(LPVOID param) {
     snprintf(body, sizeof(body),
         "{\"gpu_name\":\"%s\","
          "\"bench_version\":%d,"
-         "\"score\":%lld,"
-         "\"fps_avg\":%.2f,"
+         "\"frames\":%lld,"
+         "\"ai_steps\":%lld,"
+         "\"ai_units\":\"%s\","
          "\"duration_sec\":%d,"
          "\"width\":1920,\"height\":1080,"
          "\"vram_mb\":%d,"
@@ -381,7 +390,7 @@ static DWORD WINAPI gpu_submit_worker(LPVOID param) {
          "\"power\":\"ac\","
          "\"app_version\":\"%s\","
          "\"challenge\":\"%s\",\"nonce\":\"%s\"}",
-        safe_gpu, GPUS_BENCH_SCENE_VERSION, ctx->score, ctx->fps_avg,
+        safe_gpu, GPUS_BENCH_SCENE_VERSION, ctx->frames, ctx->ai_steps, ctx->ai_units,
         (int)GPUS_BENCH_SEC, ctx->vram_mb > 0 ? ctx->vram_mb : 0, load,
         SPECSVIEWER_VERSION, token, nonce);
 
@@ -389,6 +398,7 @@ static DWORD WINAPI gpu_submit_worker(LPVOID param) {
     int status = http_post_json(BENCH_SERVER_HOST, L"/gpu/submit", body, resp, sizeof(resp));
     if (status == 201) {
         gpu_submit_done(bs, BENCH_SUBMIT_OK, "");
+        fetch_gpu_refs(bs);   /* the card may be new in the list */
     } else {
         /* the server explains a refusal in "error" (rate limit, old scene...) */
         char err[160] = {0};
@@ -403,7 +413,8 @@ static DWORD WINAPI gpu_submit_worker(LPVOID param) {
 }
 
 void bench_sync_submit_gpu(BenchSyncState *bs, const char *gpu_name,
-                           long long score, double fps_avg, int vram_mb,
+                           long long frames, long long ai_steps,
+                           const char *ai_units, int vram_mb,
                            double load_avg) {
     if (bs->gpu_submit_thread) {
         if (WaitForSingleObject(bs->gpu_submit_thread, 0) == WAIT_TIMEOUT)
@@ -415,8 +426,9 @@ void bench_sync_submit_gpu(BenchSyncState *bs, const char *gpu_name,
     GpuSubmitCtx *ctx = (GpuSubmitCtx *)calloc(1, sizeof(GpuSubmitCtx));
     if (!ctx) { gpu_submit_done(bs, BENCH_SUBMIT_ERROR, "out of memory"); return; }
     ctx->bs      = bs;
-    ctx->score   = score;
-    ctx->fps_avg = fps_avg;
+    ctx->frames   = frames;
+    ctx->ai_steps = ai_steps;
+    snprintf(ctx->ai_units, sizeof(ctx->ai_units), "%s", ai_units ? ai_units : "");
     ctx->vram_mb = vram_mb;
     ctx->load_avg = load_avg;
     snprintf(ctx->gpu_name, sizeof(ctx->gpu_name), "%s", gpu_name ? gpu_name : "Unknown");
@@ -508,18 +520,49 @@ int bench_sync_parse_gpu_refs(const char *json, GpuReference *out, int max) {
         const char *next = strstr(p + sizeof(k_name) - 1, k_name);
         GpuReference r;
         memset(&r, 0, sizeof(r));
-        double samples = 0.0;
-        int ok = gref_str(gref_find(p, next, k_name), r.gpu_name, sizeof(r.gpu_name)) &&
+        double samples = 0.0, version = 0.0;
+        /* a server without this benchmark answers with the old list (frames) */
+        int ok = gref_num(gref_find(p, next, "\"kernel\""), &version) &&
+                 (int)version == GPUS_BENCH_SCENE_VERSION &&
+                 gref_str(gref_find(p, next, k_name), r.gpu_name, sizeof(r.gpu_name)) &&
                  gref_num(gref_find(p, next, "\"score\""), &r.score) &&
                  r.score > 0.0;
         if (ok) {
-            if (!gref_num(gref_find(p, next, "\"fps_avg\""), &r.fps_avg)) r.fps_avg = 0.0;
+            if (!gref_num(gref_find(p, next, "\"render\""), &r.render)) r.render = 0.0;
+            if (!gref_num(gref_find(p, next, "\"ai\""), &r.ai)) r.ai = 0.0;
             if (gref_num(gref_find(p, next, "\"samples\""), &samples)) r.samples = (int)samples;
             out[n++] = r;
         }
         p = next;
     }
     return n;
+}
+
+static void fetch_gpu_refs(BenchSyncState *bs) {
+    char *body = http_get(BENCH_SERVER_HOST, L"/gpu/refs?v=2");
+    if (!body) return;
+    GpuReference *refs = (GpuReference *)calloc(GPU_MAX_REFS, sizeof(*refs));
+    int n = refs ? bench_sync_parse_gpu_refs(body, refs, GPU_MAX_REFS) : 0;
+    free(body);
+    if (n <= 0) { free(refs); return; }
+    EnterCriticalSection(&bs->cs);
+    free(bs->gpu_refs);       /* one the UI has not taken yet */
+    bs->gpu_refs       = refs;
+    bs->gpu_refs_count = n;
+    InterlockedExchange(&bs->gpu_refs_ready, 1);
+    LeaveCriticalSection(&bs->cs);
+}
+
+GpuReference *bench_sync_take_gpu_refs(BenchSyncState *bs, int *count) {
+    if (InterlockedCompareExchange(&bs->gpu_refs_ready, 0, 0) != 1) return NULL;
+    EnterCriticalSection(&bs->cs);
+    GpuReference *refs = bs->gpu_refs;
+    *count = bs->gpu_refs_count;
+    bs->gpu_refs       = NULL;
+    bs->gpu_refs_count = 0;
+    InterlockedExchange(&bs->gpu_refs_ready, 0);
+    LeaveCriticalSection(&bs->cs);
+    return refs;
 }
 
 static DWORD WINAPI refs_worker(LPVOID param) {
@@ -538,22 +581,7 @@ static DWORD WINAPI refs_worker(LPVOID param) {
         }
     }
 
-    /* fetched once: the UI reads gpu_refs only after gpu_refs_ready */
-    if (!bs->gpu_refs) {
-        body = http_get(BENCH_SERVER_HOST, L"/gpu/refs");
-        if (body) {
-            GpuReference *refs = (GpuReference *)calloc(GPU_MAX_REFS, sizeof(*refs));
-            int n = refs ? bench_sync_parse_gpu_refs(body, refs, GPU_MAX_REFS) : 0;
-            free(body);
-            if (n > 0) {
-                bs->gpu_refs       = refs;
-                bs->gpu_refs_count = n;
-                InterlockedExchange(&bs->gpu_refs_ready, 1);
-            } else {
-                free(refs);
-            }
-        }
-    }
+    fetch_gpu_refs(bs);
     return 0;
 }
 
@@ -573,29 +601,24 @@ void bench_sync_init(BenchSyncState *bs) {
     InitializeCriticalSection(&bs->cs);
 }
 
+/* waits for a worker and closes its handle; 0 = it is still running */
+static int worker_join(HANDLE *thread, DWORD ms) {
+    if (!*thread) return 1;
+    const int done = WaitForSingleObject(*thread, ms) == WAIT_OBJECT_0;
+    CloseHandle(*thread);
+    *thread = NULL;
+    return done;
+}
+
 void bench_sync_shutdown(BenchSyncState *bs) {
-    if (bs->submit_thread) {
-        WaitForSingleObject(bs->submit_thread, 10000);
-        CloseHandle(bs->submit_thread);
-        bs->submit_thread = NULL;
-    }
-    int refs_done = 1;
-    if (bs->refs_thread) {
-        refs_done = WaitForSingleObject(bs->refs_thread, 10000) == WAIT_OBJECT_0;
-        CloseHandle(bs->refs_thread);
-        bs->refs_thread = NULL;
-    }
-    if (bs->gpu_submit_thread) {
-        WaitForSingleObject(bs->gpu_submit_thread, 10000);
-        CloseHandle(bs->gpu_submit_thread);
-        bs->gpu_submit_thread = NULL;
-    }
-    /* a worker still stuck in WinHTTP keeps its buffer: only free a finished one */
-    if (refs_done && bs->gpu_refs) {
-        InterlockedExchange(&bs->gpu_refs_ready, 0);
-        free(bs->gpu_refs);
-        bs->gpu_refs       = NULL;
-        bs->gpu_refs_count = 0;
-    }
+    int done = worker_join(&bs->submit_thread, 10000);
+    done &= worker_join(&bs->gpu_submit_thread, 10000);
+    done &= worker_join(&bs->refs_thread, 2000); /* nothing is lost with it */
+    /* a worker stuck in WinHTTP still uses the lock and the list: they go
+       with the process */
+    if (!done) return;
+    free(bs->gpu_refs);
+    bs->gpu_refs       = NULL;
+    bs->gpu_refs_count = 0;
     DeleteCriticalSection(&bs->cs);
 }

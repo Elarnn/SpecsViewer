@@ -31,6 +31,14 @@ static inline void nk_label_val(struct nk_context *ctx, const char *str,
 void ui_rich_label(struct nk_context *ctx, const char *s, nk_flags align, struct nk_color vc);
 void ui_rich_labelf(struct nk_context *ctx, nk_flags align, struct nk_color vc, const char *fmt, ...);
 
+/* Benchmark chart of the Bench page: title, a bar of the score against the
+   reference (relative = score / reference, the yellow marker is 100 %), then
+   the percentage and the score; 3 rows, 22 + 18 + 18. Without a reference the
+   bar is scaled by default_ref. */
+void ui_compare_chart(struct nk_context *ctx, const char *title, double score,
+                      double relative, int has_ref, double default_ref,
+                      struct nk_color vc);
+
 #define TITLEBAR_H          28
 #define TITLEBAR_BTN_W      40
 #define TITLEBAR_THEMES_W   68   /* width of the "Themes" button */

@@ -37,41 +37,31 @@ static void push_disabled_btn_style(struct nk_context *ctx,
   ctx->style.button.text_active  = text;
 }
 
-/* default_ref_tp: throughput of the fallback scale when no reference selected */
-static void bench_draw_compare_chart(struct nk_context *ctx, const char *title,
-                                     const BenchTestResult *res, int has_ref,
-                                     double default_ref_tp, struct nk_color vc) {
+void ui_compare_chart(struct nk_context *ctx, const char *title, double score,
+                      double relative, int has_ref, double default_ref,
+                      struct nk_color vc) {
   /* Row 1: title */
   nk_layout_row_dynamic(ctx, 22, 1);
   nk_label(ctx, title, NK_TEXT_LEFT);
 
   /* Row 2: bar — always filled; baseline marker only when reference selected */
   {
-    double relative, display_max, cpu_ratio;
-    if (has_ref) {
-      relative    = res->relative;
-      display_max = bench_calc_display_max(relative);
-      cpu_ratio   = bench_calc_fill_ratio(relative, display_max);
-    } else if (default_ref_tp > 0.0 && res->throughput > 0.0) {
-      relative    = res->throughput / default_ref_tp;
-      display_max = bench_calc_display_max(relative);
-      cpu_ratio   = bench_calc_fill_ratio(relative, display_max);
-    } else {
-      relative    = 0.0;
-      display_max = 1.2;
-      cpu_ratio   = 0.0;
+    double display_max = 1.2, fill = 0.0;
+    const double rel = has_ref ? relative
+                     : (default_ref > 0.0 && score > 0.0) ? score / default_ref : 0.0;
+    if (has_ref || rel > 0.0) {
+      display_max = bench_calc_display_max(rel);
+      fill        = bench_calc_fill_ratio(rel, display_max);
     }
 
     nk_layout_row_dynamic(ctx, 18, 1);
     struct nk_rect            bounds = nk_widget_bounds(ctx);
     struct nk_command_buffer *canvas = nk_window_get_canvas(ctx);
-    struct nk_color bg     = ctx->style.chart.background.data.color;
-    struct nk_color border = ctx->style.chart.border_color;
 
-    nk_fill_rect(canvas, bounds, 2.0f, bg);
-    nk_stroke_rect(canvas, bounds, 2.0f, 1.0f, border);
-    if (cpu_ratio > 0.0) {
-      float fill_w = (float)(cpu_ratio * (double)bounds.w);
+    nk_fill_rect(canvas, bounds, 2.0f, ctx->style.chart.background.data.color);
+    nk_stroke_rect(canvas, bounds, 2.0f, 1.0f, ctx->style.chart.border_color);
+    if (fill > 0.0) {
+      float fill_w = (float)(fill * (double)bounds.w);
       nk_fill_rect(canvas, nk_rect(bounds.x, bounds.y, fill_w, bounds.h),
                    2.0f, theme_accent_or(nk_rgb(57, 158, 255)));
     }
@@ -83,16 +73,23 @@ static void bench_draw_compare_chart(struct nk_context *ctx, const char *title,
     }
   }
 
-  /* Row 3: stats (2 cols: CPU% vs reference left, score right) */
+  /* Row 3: stats (2 cols: % of the reference left, score right) */
   nk_layout_row_dynamic(ctx, 18, 2);
-  if (has_ref && res->relative > 0.0)
-    ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, UI_V "%.0f%%" UI_E " of reference", res->relative * 100.0);
+  if (has_ref && relative > 0.0)
+    ui_rich_labelf(ctx, NK_TEXT_LEFT, vc, UI_V "%.0f%%" UI_E " of reference", relative * 100.0);
   else
     nk_spacer(ctx);
-  if (res->throughput > 0.0)
-    ui_rich_labelf(ctx, NK_TEXT_RIGHT, vc, "Score: " UI_V "%.0f" UI_E " pts", res->throughput);
+  if (score > 0.0)
+    ui_rich_labelf(ctx, NK_TEXT_RIGHT, vc, "Score: " UI_V "%.0f" UI_E " pts", score);
   else
     ui_rich_label(ctx, "Score: " UI_DIM "-", NK_TEXT_RIGHT, vc);
+}
+
+/* default_ref_tp: throughput of the fallback scale when no reference selected */
+static void bench_draw_compare_chart(struct nk_context *ctx, const char *title,
+                                     const BenchTestResult *res, int has_ref,
+                                     double default_ref_tp, struct nk_color vc) {
+  ui_compare_chart(ctx, title, res->throughput, res->relative, has_ref, default_ref_tp, vc);
 
   /* Row 4: per sub-test points (1000 = calibration CPU, single thread) */
   nk_layout_row_dynamic(ctx, 16, 1);

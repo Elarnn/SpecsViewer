@@ -951,8 +951,10 @@ static double bench_step_for_value(double value) {
 }
 
 double bench_calc_display_max(double relative) {
+    /* same scale for everything close to the reference: bars of 100% and 101%
+       next to each other must not differ in length */
+    if (relative <= 1.1) return 1.2;
     double target = relative * 1.2;
-    if (target < 1.2) target = 1.2;
     double step = bench_step_for_value(target);
     return ceil(target / step) * step;
 }
