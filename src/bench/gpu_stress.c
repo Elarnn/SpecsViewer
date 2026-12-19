@@ -657,15 +657,15 @@ static int build_ai(Ctx *c) {
   if (c->cu) {
     c->ai_max_batch = GPU_AI_BATCH_MAX;
     set_ai_units(c->st, cu_ai_units(c->cu));
-    gs_log(c->st, "AI part on CUDA (%s)", cu_ai_units(c->cu));
+    gs_log(c->st, "Matrix part on CUDA (%s)", cu_ai_units(c->cu));
     if (!alloc_fin_host(c)) {
-      gs_log(c->st, "AI part: not enough memory");
+      gs_log(c->st, "Matrix part: not enough memory");
       return 0;
     }
     return 1;
   }
   set_ai_units(c->st, "OpenCL");
-  if (c->dev->vendor_id == 0x10DE) gs_log(c->st, "AI part on OpenCL: %s", why);
+  if (c->dev->vendor_id == 0x10DE) gs_log(c->st, "Matrix part on OpenCL: %s", why);
 
   const ClApi *cl = c->cl;
   const cl_device_id dev = c->dev->device;
@@ -713,7 +713,7 @@ static int build_ai(Ctx *c) {
       cl->GetProgramBuildInfo(c->ai_prog, dev, CL_PROGRAM_BUILD_LOG, sizeof(log) - 1, log, NULL);
       log[sizeof(log) - 1] = '\0';
       for (char *p = log; *p; p++) if (*p == '\n' || *p == '\r') *p = ' ';
-      gs_log(c->st, "AI part: OpenCL build failed (%d): %.70s", (int)err, log);
+      gs_log(c->st, "Matrix part: OpenCL build failed (%d): %.70s", (int)err, log);
     }
     /* this tile does not fit: release and try a smaller one */
     cl_kernel *kk[] = { &c->k_ai_params, &c->k_ai_noise, &c->k_ai_step, &c->k_ai_view, &c->k_ai_cmp };
@@ -723,7 +723,7 @@ static int build_ai(Ctx *c) {
     c->ai_prog = NULL;
   }
   if (!c->ai_tp) {
-    gs_log(c->st, "AI part: the GPU cannot run the network kernel");
+    gs_log(c->st, "Matrix part: the GPU cannot run the network kernel");
     return 0;
   }
   /* batches as large as the memory allows (3 copies of 4 MB a picture) */
@@ -740,7 +740,7 @@ static int build_ai(Ctx *c) {
   c->ai_fin = make_buffer(c, (size_t)FIN_SIDE_MAX * FIN_SIDE_MAX * 4, &err);
   ok_all = ok_all && c->ai_x[0] && c->ai_x[1] && c->ai_v && c->ai_fin && alloc_fin_host(c);
   if (!ok_all) {
-    gs_log(c->st, "AI part: not enough memory (error %d)", (int)err);
+    gs_log(c->st, "Matrix part: not enough memory (error %d)", (int)err);
     return 0;
   }
   return 1;
@@ -987,7 +987,7 @@ static void collect_readbacks(Ctx *c, int wait) {
       InterlockedIncrement64(&st->checks);
       if (r->host[0]) {
         InterlockedIncrement64(&st->core_errors);
-        gs_log(st, "AI step %d repeated: %u pixel(s) differ (first at %u)", r->seed + 1, r->host[0],
+        gs_log(st, "Matrix step %d repeated: %u pixel(s) differ (first at %u)", r->seed + 1, r->host[0],
                r->host[1]);
       }
     } else if (r->host[0]) {
@@ -1004,7 +1004,7 @@ static void collect_readbacks(Ctx *c, int wait) {
       InterlockedIncrement64(&st->checks);
       if (bad) {
         InterlockedIncrement64(&st->core_errors);
-        gs_log(st, "AI step %d repeated: %u pixel(s) differ (first at %u)", tag + 1, bad, first);
+        gs_log(st, "Matrix step %d repeated: %u pixel(s) differ (first at %u)", tag + 1, bad, first);
       }
       continue;
     }
@@ -1080,9 +1080,9 @@ static void draw_hud(Ctx *c, HDC dc) {
     else if (phase == GPUS_PHASE_RENDER)
       swprintf(line, 160, L"Benchmark 1/2, render %ls / %ls   FPS %.0f   avg %.1f   frames %lld", hms, dur, fps, avg, fr);
     else if (phase == GPUS_PHASE_AI_WARMUP)
-      swprintf(line, 160, L"Benchmark 2/2, AI image: warming up   %.0f steps/s", rate);
+      swprintf(line, 160, L"Benchmark 2/2, matrix math: warming up   %.0f steps/s", rate);
     else
-      swprintf(line, 160, L"Benchmark 2/2, AI image %ls / %ls   %.0f steps/s   avg %.1f   images %lld",
+      swprintf(line, 160, L"Benchmark 2/2, matrix math %ls / %ls   %.0f steps/s   avg %.1f   images %lld",
                hms, dur, rate, rate_avg, imgs);
   } else if (st->duration_sec > 0) {
     fmt_hms(dur, 16, st->duration_sec);
@@ -1515,7 +1515,7 @@ static int ai_part(Ctx *c) {
   st->bench_phase = GPUS_PHASE_AI_WARMUP;
   st->elapsed_sec = 0.0;
   LeaveCriticalSection(&st->cs);
-  gs_log(st, "AI image part started");
+  gs_log(st, "Matrix part started");
 
   const double t0 = now_sec(&st->start_qpc);
   double win_t = t0, measure_t0 = t0;
@@ -1844,8 +1844,8 @@ static DWORD WINAPI gpu_main(LPVOID param) {
       double rp, ap, tp;
       gpu_stress_points(st->frames, st->ai_steps, &rp, &ap, &tp);
       gs_log(st, "Render: %lld frames, %.1f FPS average", (long long)st->frames, st->fps_avg);
-      gs_log(st, "AI image: %lld steps, %.1f steps/s average", (long long)st->ai_steps, st->ai_rate_avg);
-      gs_log(st, "Benchmark done: %.0f points (render %.0f, AI %.0f)", tp, rp, ap);
+      gs_log(st, "Matrix part: %lld steps, %.1f steps/s average", (long long)st->ai_steps, st->ai_rate_avg);
+      gs_log(st, "Benchmark done: %.0f points (render %.0f, matrix %.0f)", tp, rp, ap);
       final = GPUS_STATUS_DONE;
     } else {
       gs_log(st, "Benchmark interrupted");

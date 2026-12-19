@@ -120,7 +120,7 @@ static const UiShutterItem k_themes[] = {
     { "Default Grey", THEME_DEFAULT_GREY },
     { "Abyss",        THEME_ABYSS        },
     { "Light",        THEME_LIGHT        },
-    { "Kimbie Dark",  THEME_KIMBIE_DARK  },
+    { "Espresso",     THEME_KIMBIE_DARK  },
 };
 
 void ui_theme_panel(struct nk_context *ctx, struct AppState *S, int ww, int wh) {

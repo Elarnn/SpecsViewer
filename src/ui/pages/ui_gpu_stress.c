@@ -219,8 +219,8 @@ static void status_line(struct nk_context *ctx, const GpuStressUi *u, struct nk_
       static const char *k_parts[] = {
         "Running: " UI_V "benchmark 1/2, render (warm-up)",
         "Running: " UI_V "benchmark 1/2, render",
-        "Running: " UI_V "benchmark 2/2, AI image (warm-up)",
-        "Running: " UI_V "benchmark 2/2, AI image",
+        "Running: " UI_V "benchmark 2/2, matrix math (warm-up)",
+        "Running: " UI_V "benchmark 2/2, matrix math",
       };
       const int ph = u->bench_phase >= 0 && u->bench_phase <= GPUS_PHASE_AI ? u->bench_phase : 0;
       ui_rich_label(ctx, k_parts[ph], NK_TEXT_LEFT, vc);
@@ -382,7 +382,7 @@ static void result_rows(struct nk_context *ctx, const GpuStressUi *u,
                    r != NULL, 1000.0, vc);
   nk_layout_row_dynamic(ctx, 8, 1);
   nk_spacer(ctx);
-  ui_compare_chart(ctx, "AI", ai, r && r->ai > 0.0 ? ai / r->ai : 0.0, r != NULL, 1000.0, vc);
+  ui_compare_chart(ctx, "Matrix", ai, r && r->ai > 0.0 ? ai / r->ai : 0.0, r != NULL, 1000.0, vc);
   nk_layout_row_dynamic(ctx, 8, 1);
   nk_spacer(ctx);
 }
@@ -393,8 +393,9 @@ float ui_gpu_stress_group_height(const struct nk_context *ctx) {
   const struct nk_user_font *font = ctx->style.font;
   return (font ? font->height : 14.0f) + 4.0f * 4.0f        /* title bar   */
        + 2.0f * ctx->style.window.group_padding.y
-       + 5.0f * (24 + sy) + (18 + sy) + (28 + sy)           /* settings    */
+       + 4.0f * (24 + sy) + (28 + sy)                       /* settings    */
        + (6 + sy) + (20 + sy) + 4.0f * (ROW_H + sy)         /* status      */
+       + (6 + sy) + (24 + sy) + (18 + sy)                   /* reference   */
        + (22 + sy) + 2.0f * ((22 + sy) + 2.0f * (18 + sy) + (8 + sy)) /* result */
        + (28 + sy)                                          /* submit      */
        + (log_shown(u) ? (6 + sy) + (float)u->log_n * (LOG_H + sy) : 0.0f) /* log */
@@ -458,39 +459,6 @@ void ui_gpu_stress_group(struct nk_context *ctx, struct AppState *S) {
     }
     nk_spacer(ctx);
   }
-
-  /* the card to compare with, chosen before the run as in the CPU section */
-  const GpuClDevice *cd = cl_dev >= 0 ? gpu_cl_device(cl_dev) : NULL;
-  const int shows_run = u->benchmark && (u->running || u->status == GPUS_STATUS_DONE);
-  const int ref_i = ref_index(shows_run && u->adapter[0] ? u->adapter
-                              : cd ? cd->name : g ? g->name : "");
-  const GpuReference *ref = ref_i >= 0 && ref_i < g_refs_n ? &g_refs[ref_i] : NULL;
-  nk_layout_row_template_begin(ctx, 24);
-  nk_layout_row_template_push_static(ctx, 94);   /* the list ends where the GPU list does */
-  nk_layout_row_template_push_static(ctx, 421);
-  nk_layout_row_template_push_dynamic(ctx);
-  nk_layout_row_template_end(ctx);
-  {
-    static const char *items[GPU_MAX_REFS + 1];
-    items[0] = "-- None --";
-    for (int i = 0; i < g_refs_n; i++) items[i + 1] = g_refs[i].gpu_name;
-    const int cur = ref ? ref_i + 1 : 0;
-    const float list_h = 30.0f * (float)(g_refs_n + 1 < 10 ? g_refs_n + 1 : 10) + 16.0f;
-    nk_label(ctx, "Reference:", NK_TEXT_LEFT);
-    const int c = nk_combo(ctx, items, g_refs_n + 1, cur, 22, nk_vec2(421, list_h));
-    if (!u->running && c != cur) {
-      g_ref_sel = c - 1;
-      ref = c > 0 ? &g_refs[c - 1] : NULL;
-    }
-    nk_spacer(ctx);
-  }
-  nk_layout_row_dynamic(ctx, 18, 1);
-  if (ref)
-    ui_rich_labelf(ctx, NK_TEXT_LEFT, vc,
-                   "Reference score:   overall " UI_V "%.0f" UI_E "   render " UI_V "%.0f" UI_E
-                   "   AI " UI_V "%.0f" UI_E " pts", ref->score, ref->render, ref->ai);
-  else
-    nk_spacer(ctx);
 
   nk_layout_row_template_begin(ctx, 24);
   nk_layout_row_template_push_static(ctx, 84);
@@ -682,6 +650,43 @@ void ui_gpu_stress_group(struct nk_context *ctx, struct AppState *S) {
   }
 
   /* ── result ──────────────────────────────────────────────────────────── */
+  /* the card to compare with, chosen before the run: right above the bars,
+     away from the GPU list so that the two cards are not mixed up */
+  const GpuClDevice *cd = cl_dev >= 0 ? gpu_cl_device(cl_dev) : NULL;
+  const int shows_run = u->benchmark && (u->running || u->status == GPUS_STATUS_DONE);
+  const int ref_i = ref_index(shows_run && u->adapter[0] ? u->adapter
+                              : cd ? cd->name : g ? g->name : "");
+  const GpuReference *ref = ref_i >= 0 && ref_i < g_refs_n ? &g_refs[ref_i] : NULL;
+  nk_layout_row_dynamic(ctx, 6, 1);
+  nk_spacer(ctx);
+  if (u->running) nk_widget_disable_begin(ctx);
+  nk_layout_row_template_begin(ctx, 24);
+  nk_layout_row_template_push_static(ctx, 94);   /* the list ends where the GPU list does */
+  nk_layout_row_template_push_static(ctx, 421);
+  nk_layout_row_template_push_dynamic(ctx);
+  nk_layout_row_template_end(ctx);
+  {
+    static const char *items[GPU_MAX_REFS + 1];
+    items[0] = "-- None --";
+    for (int i = 0; i < g_refs_n; i++) items[i + 1] = g_refs[i].gpu_name;
+    const int cur = ref ? ref_i + 1 : 0;
+    const float list_h = 30.0f * (float)(g_refs_n + 1 < 10 ? g_refs_n + 1 : 10) + 16.0f;
+    nk_label(ctx, "Reference:", NK_TEXT_LEFT);
+    const int c = nk_combo(ctx, items, g_refs_n + 1, cur, 22, nk_vec2(421, list_h));
+    if (!u->running && c != cur) {
+      g_ref_sel = c - 1;
+      ref = c > 0 ? &g_refs[c - 1] : NULL;
+    }
+    nk_spacer(ctx);
+  }
+  if (u->running) nk_widget_disable_end(ctx);
+  nk_layout_row_dynamic(ctx, 18, 1);
+  if (ref)
+    ui_rich_labelf(ctx, NK_TEXT_LEFT, vc,
+                   "Reference score:   overall " UI_V "%.0f" UI_E "   render " UI_V "%.0f" UI_E
+                   "   matrix " UI_V "%.0f" UI_E " pts", ref->score, ref->render, ref->ai);
+  else
+    nk_spacer(ctx);
   result_rows(ctx, u, ref, vc);
   ui_gpu_submit_row(ctx, S, u, vc);
 
